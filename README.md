@@ -1,0 +1,186 @@
+# Chaosys
+
+Test what a backend returns when a dependency fails. A Rust CLI records a baseline, activates a short fault in a local simulator, repeats the request, then clears the fault and checks recovery.
+
+## First run
+
+On Linux with Rust 1.91.1 or newer, install from this checkout. The build includes a Protocol Buffers compiler.
+
+```sh
+cargo install --path crates/cli --locked
+chaosys lab
+chaosys inspect delay
+```
+
+The lab starts a private agent and runs four HTTP controls on loopback. It needs a writable working directory and free TCP ports 47111 and 47112. It requires neither Docker nor AI. A successful lab confirms that the simulator and verification path work. It says nothing about your application yet.
+
+For a Docker-only introduction, run `./workflow.sh` from the repository root. The first build downloads images and dependencies. The [catalog service](examples/catalog/app.ts) returns HTTP 200 even when it loses the product price. The script checks both a dependency outage and a delay exceeding the caller's deadline. Expect two failures with fallback disabled and two passes with fallback enabled. The script exits successfully only if both controls behave as expected.
+
+## Test your own local application
+
+1. Use a disposable test environment with synthetic data. Point one HTTP dependency in your test application at `http://127.0.0.1:47112/`. It must issue GET requests to that path and accept the plain text `healthy` on success. The simulator replaces that dependency. It cannot transparently intercept an existing service.
+2. Run the application and CLI in the same network namespace. On a developer machine use native processes. Containers have separate loopback addresses by default. See the [shared namespace example](examples/catalog/compose.yaml) and [runner](workflow.sh).
+3. Run `chaosys init` from the application directory. Check the generated `chaosys.yaml` before sending requests. Initialization never overwrites a plan.
+4. Select a safe, read-only endpoint that actually exercises the dependency. Define what the user should see during degradation.
+
+For example, the catalog should still show a $100 price during a pricing service outage.
+
+```yaml
+version: 1
+target: http://127.0.0.1:48080/catalog
+experiments:
+  - id: pricing-outage
+    fault: http-503
+    baseline: 200
+    during: 200
+    requests: 2
+    correlate: true
+    field: /price_cents
+    value: 10000
+    max_ms: 1500
+```
+
+```sh
+chaosys faults
+chaosys plan
+chaosys doctor
+chaosys run pricing-outage
+chaosys inspect pricing-outage
+chaosys run --json
+```
+
+For a local reproduction of this example with Node 24, start `FALLBACK=on node examples/catalog/app.ts` in one terminal. In a second terminal change into `examples/catalog` and use the checked-in plan starting with `chaosys doctor`. Restart the app with `FALLBACK=off` to see the JSON checks fail. Stop the application with Ctrl+C.
+
+## Decide whether the tested behavior is ready
+
+From the catalog directory, with the Node app running, use the same commands you would use in CI.
+
+```sh
+chaosys discover
+chaosys check
+chaosys report --json
+```
+
+`discover` reads Compose service declarations and inline GET operations from a local OpenAPI 3 document (`openapi.yaml`, `openapi.yml` or `openapi.json`). It sends no requests. Review the inventory before choosing routes. Each experiment can set an absolute `path` such as `/catalog` to override the target path on the same host and port.
+
+`check` runs the whole plan. A pass requires a business assertion in each experiment, successful baseline and recovery, confirmed cleanup and distinct evidence for each request under fault. With `correlate: true`, forward the incoming `x-chaosys-trace` header unchanged to the simulator in your test application, as in [the catalog](examples/catalog/app.ts). Retries with the same ID count once. Missing traces, simulator-only exercises and status-only checks cannot earn an application pass.
+
+Optionally add a top-level policy to the plan. This example requires two existing test outputs in the working directory.
+
+```yaml
+readiness:
+  required_paths: [/catalog]
+  required_faults: [http-503, delay]
+  require_all_gets: true
+  evidence:
+    - {name: suite.xml, format: junit, max_age_minutes: 30}
+    - {name: load.json, format: k6, max_age_minutes: 30}
+```
+
+Paths and faults are counted independently. To require a particular pairing, write that experiment. With `require_all_gets`, missing, partial or uncovered OpenAPI GET inventory blocks a pass. The default reports uncovered routes without requiring them. Use explicit paths for concrete requests. Parameter templates are not expanded.
+
+Generate JUnit XML and k6 JSON summaries with thresholds separately in the same trusted CI job. Chaosys reads regular files up to 4 MiB each and records counts and SHA-256 hashes. Modification time checks freshness only. A failed test or threshold fails the check. Missing, stale, malformed or skipped evidence prevents a pass. See [security](SECURITY.md) before sharing reports.
+
+Each completed check writes JSON and printable HTML under `.chaosys/runs/<UUID>/`. Use `chaosys report UUID` to revisit one run or `chaosys compare UUID` to see which experiment verdicts changed since that run under the same plan. Comparison is informational. Gate CI on `chaosys check --json` directly. A startup error can leave the previous report as the latest.
+
+### How discovery and execution work
+
+- `init` reads the first local Compose YAML it finds. It lists service names and uses a single unambiguous, static, explicitly loopback-bound TCP port as a candidate. It cannot infer the protocol, business path or dependency graph. It does not resolve Compose variables or start services. Without a unique binding it generates **simulator controls**. Replace the target and expected statuses to test your own application.
+- `doctor` checks the token, advertised capabilities, idle state and one request against the first baseline. It cannot prove the application uses the simulator until an experiment observes dependency traffic.
+- `run` executes 1–12 experiments sequentially. Each phase makes 1–3 GET requests with a two-second timeout, no redirects, no automatic retries and a 256 KiB response limit. The agent supports `http-429`, `http-500`, `http-503` and `delay` (750 ms). Every lease expires independently within ten seconds.
+- `baseline` is also the recovery status. Optional `field` and `value` specify a JSON Pointer and exact JSON equality in all phases. Optional `max_ms` bounds each measured response to 1–2000 ms. Choose IDs of 1–48 ASCII letters, digits, underscores or hyphens starting with a letter or digit.
+- Without correlation, `run` requires at least as many simulator calls during the fault as the number of test requests. Use an isolated instance without other traffic. Counts alone cannot correlate background calls, retries or cached responses to a particular request.
+- `inspect` reads the most recent `run` or `lab` report in this directory. Each run replaces `.chaosys-last.json` atomically. Capture `--json` in CI to retain history. Responses are summarized without saving their bodies. Targets and experiment IDs are visible. Interactive runs animate progress on stderr. CI, redirected output, `TERM=dumb` and `NO_COLOR` disable styling.
+
+| Exit | Interpretation |
+| --- | --- |
+| 0 | The requested checks passed |
+| 1 | A required expectation failed |
+| 2 | Error, inconclusive evidence or cancellation |
+
+A bad baseline prevents activation. Failed recovery or uncertain cleanup stops subsequent experiments. A confirmed failure can still be followed by another experiment if recovery succeeded. Inspect each result's verdict, hit count, samples and `cleared` status, especially on partial runs.
+
+### Optional external agent and AI
+
+Private agents are automatic. To keep the dependency available between runs, set a shared random `CHAOSYS_TOKEN` of at least 16 visible ASCII characters through your environment in both terminals. Start `chaosys agent` in a dedicated writable directory, then use `doctor` and `run` from the application directory. Unset the token and stop the external agent before using the private lab. See [security](SECURITY.md).
+
+`chaosys suggest --json` optionally requests an ordered subset of the plan's fault IDs from an OpenAI-compatible chat completions deployment. Configure `CHAOSYS_AI_URL` (full HTTPS endpoint), `CHAOSYS_AI_MODEL` (deployment identifier) and `CHAOSYS_AI_KEY` (bearer credential) securely outside the repo. Only a generic ranking prompt and supported fault IDs form the model context. The CLI maps accepted IDs to experiments locally. Suggestions never modify the plan or execute it. Live compatibility with your deployment has not been verified.
+
+## Reproduce PostgreSQL and Redis incidents
+
+On Linux with Docker Compose v2, BuildKit, Bash and GNU timeout, run either command from the repository root.
+
+```sh
+./incidents.sh
+./incidents.sh --json > report.json
+```
+
+The lab creates a private Compose project with PostgreSQL 17, three Redis 7.4 primaries and a Node 24 protocol probe. No host ports or external database credentials are needed. It exercises each condition in sequence and removes the project's containers, network and anonymous volumes on exit.
+
+| Incident | Measured baseline → impact → recovery |
+| --- | --- |
+| [Blocked PostgreSQL migration](examples/incidents/postgres.md) | 0 → 2 → 0 waiting readers |
+| Unique violation and rollback | 1 → 2 → 1 rows |
+| Stalled synchronous replication | 0 → 1 → 0 waiting commits |
+| [Redis primary offline during rollout](examples/incidents/redis.md) | 2 → 0 → 2 readable keys on surviving primaries |
+| Redis expiry and refill | 1 → 0 → 1 cached entry |
+| Missed invalidation | 0 → 2500 → 0 cents of stale pricing |
+| [Withheld TCP replies](examples/incidents/network.md) | 2 → 0 → 2 successful protocol checks |
+| TCP connection reset | 2 → 0 → 2 successful protocol checks |
+
+**PASS means the lab reproduced the expected symptom and verified recovery.** A different observation returns FAIL (exit 1). Missing evidence or a fixture error prevents a successful run. Check the command exit status even when using JSON, since infrastructure failures can interrupt collection before a report exists. Logs go to stderr.
+
+The Redis scenario models a failed rollout by leaving a node offline. It makes no software upgrade. The network cases use local relays on real service responses. These are isolated experiments, not a production monitoring service or a comprehensive incident catalogue.
+
+## Payment retry example
+
+Chaosys tests how a backend behaves when an operation succeeds but the caller loses confirmation. The first runnable experiment checks whether retrying a synthetic $100 payment charges the customer twice.
+
+### Try it
+
+Install Docker with Compose v2 and BuildKit. From this directory run
+
+```sh
+./demo.sh
+```
+
+The first build needs internet access for images and locked Rust dependencies. The script builds the Rust CLI and TypeScript services, checks that the CLI detects missing services, then runs the same experiment against two versions of the payment API. It removes its containers and internal network on exit. Docker retains the built images. No ports are published and no real payment provider is involved.
+
+| Case | Provider records | CLI verdict | CLI exit |
+| --- | --- | --- | --- |
+| Services offline | Unavailable | ERROR | 2 |
+| Faulty retry | Two $100 charges | FAIL | 1 |
+| Corrected retry | One $100 charge | PASS | 0 |
+
+**The first payment failure is intentional.** The script exits successfully only when all three controls behave as expected. Each payment report includes the order key and provider charge IDs.
+
+## Why check the provider?
+
+Both versions return HTTP 504 on the first attempt and HTTP 200 on retry. The CLI reads the provider's in-memory ledger after the 504 to confirm the payment already happened. It retries with the same order key and reads the ledger again.
+
+The faulty API creates a fresh provider token on each attempt. The corrected API forwards the original key, so the provider returns the original charge. The two APIs have identical HTTP status sequences. Only the ledger reveals the duplicate.
+
+## Run one case locally
+
+With Node 24 and Rust 1.91.1, start these commands in three terminals from the repository root. Keep loopback ports 8080 and 8081 free before starting.
+
+```sh
+node examples/payments/provider.ts
+```
+
+```sh
+MODE=faulty node examples/payments/payments.ts
+```
+
+```sh
+cargo run --locked -- demo payments
+cargo run --locked -- demo payments --json
+```
+
+Restart the payment API with `MODE=corrected` to compare. Stop both services with Ctrl+C to discard their state. Each run uses a new order key. The CLI treats unexpected responses or inconsistent evidence as errors.
+
+## Payment demo scope
+
+This prototype simulates lost confirmation in a controlled service. It exercises a sequential retry with a fixed amount. It does not establish crash durability, concurrent payment safety or real provider behavior. The payment fixture is independent of the local HTTP simulator.
+
+See [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md), [security](SECURITY.md) and [developer checks](AGENTS.md).

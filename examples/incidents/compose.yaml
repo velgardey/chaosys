@@ -1,0 +1,23 @@
+services:
+  pg:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: chaosys
+      POSTGRES_DB: chaosys
+      POSTGRES_HOST_AUTH_METHOD: trust
+    # Only the replication experiment opts into synchronous commit.
+    command: ["postgres", "-c", "synchronous_standby_names=*", "-c", "synchronous_commit=local"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "chaosys"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  probe:
+    image: node:24-alpine
+    user: node
+    command: ["sleep", "infinity"]
+    cap_drop: [ALL]
+    read_only: true
+networks:
+  default:
+    internal: true

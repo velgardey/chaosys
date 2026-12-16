@@ -1,0 +1,10 @@
+/target/
+
+.chaosys-last.json
+.chaosys-agent.json*
+**/.chaosys/runs/
+
+# Local model and agent credentials
+.env
+.env.*
+!.env.example

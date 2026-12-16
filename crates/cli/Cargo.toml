@@ -1,0 +1,16 @@
+[package]
+name = "chaosys"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chaosys-core = { path = "../core" }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
+tokio = { version = "1", features = ["macros", "rt", "time", "signal", "process"] }
+serde_json = "1"
+chaosys-agent = { path = "../agent" }
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"

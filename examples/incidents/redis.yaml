@@ -1,0 +1,27 @@
+x-redis-node: &redis-node
+  image: redis:7.4-alpine
+  command:
+    - redis-server
+    - --cluster-enabled
+    - "yes"
+    - --cluster-config-file
+    - nodes.conf
+    - --cluster-node-timeout
+    - "1000"
+    - --cluster-require-full-coverage
+    - "yes"
+    - --appendonly
+    - "yes"
+  healthcheck:
+    test: ["CMD", "redis-cli", "PING"]
+    interval: 1s
+    timeout: 1s
+    retries: 10
+
+services:
+  redis1:
+    <<: *redis-node
+  redis2:
+    <<: *redis-node
+  redis3:
+    <<: *redis-node

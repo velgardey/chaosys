@@ -1,0 +1,436 @@
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+use crate::faults;
+const DEFAULT_TARGET: &str = "http://127.0.0.1:47112/";
+const MAX_YAML_BYTES: u64 = 256 * 1024;
+const PLAN_NAME: &str = "chaosys.yaml";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    #[serde(default)]
+    pub readiness: crate::gate::Policy,
+    pub version: u32,
+    pub target: String,
+    pub experiments: Vec<Experiment>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Experiment {
+    pub id: String,
+    pub fault: String,
+    #[serde(default)]
+    pub correlate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    pub baseline: u16,
+    pub during: u16,
+    pub requests: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub value: Option<Value>,
+}
+
+fn deserialize_present_value<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+fn parse_port(port: &str) -> Option<u16> {
+    if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    port.parse().ok().filter(|&port| port != 0)
+}
+
+fn valid_target(target: &str) -> bool {
+    let Some((port, path)) = target
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.split_once('/'))
+    else {
+        return false;
+    };
+    !port.starts_with('0')
+        && parse_port(port).is_some()
+        && !path.starts_with('/')
+        && !path.split('/').any(|segment| {
+            matches!(
+                segment.to_ascii_lowercase().replace("%2e", ".").as_str(),
+                "." | ".."
+            )
+        })
+        && path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/-._~!$&'()*+,;=:@%".contains(&byte))
+        && path.bytes().enumerate().all(|(index, byte)| {
+            byte != b'%'
+                || path
+                    .as_bytes()
+                    .get(index + 1..index + 3)
+                    .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+        })
+}
+
+impl Plan {
+    pub fn path_for<'a>(&'a self, e: &'a Experiment) -> &'a str {
+        e.path
+            .as_deref()
+            .unwrap_or_else(|| &self.target[self.target[7..].find('/').unwrap() + 7..])
+    }
+    pub fn is_simulator(&self) -> bool {
+        self.target.starts_with("http://127.0.0.1:47112/")
+    }
+    /// An experiment may change the path, never the authority of its GET.
+    pub fn target_for(&self, experiment: &Experiment) -> String {
+        match &experiment.path {
+            None => self.target.clone(),
+            Some(path) => format!(
+                "{}{}",
+                self.target.split('/').take(3).collect::<Vec<_>>().join("/"),
+                path
+            ),
+        }
+    }
+}
+
+fn valid_pointer(pointer: &str) -> bool {
+    (pointer.is_empty() || pointer.starts_with('/'))
+        && pointer.bytes().enumerate().all(|(index, byte)| {
+            byte != b'~' || matches!(pointer.as_bytes().get(index + 1), Some(b'0' | b'1'))
+        })
+}
+
+fn read_yaml(path: &Path) -> io::Result<Vec<u8>> {
+    let file = File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_YAML_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_YAML_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "YAML exceeds 256 KiB",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() <= 48
+        && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+pub fn load(path: &Path) -> Result<Plan, String> {
+    let bytes =
+        read_yaml(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let plan: Plan = serde_yaml::from_slice(&bytes).map_err(|error| {
+        let location = error.location().map_or_else(String::new, |location| {
+            format!(" at line {}, column {}", location.line(), location.column())
+        });
+        format!(
+            "invalid plan YAML or schema in {}{location}",
+            path.display()
+        )
+    })?;
+    plan.readiness.validate()?;
+    if plan.version != 1 {
+        return Err("plan version must be 1".into());
+    }
+    if !valid_target(&plan.target) {
+        return Err("target must be http://127.0.0.1:PORT/path without a query or fragment".into());
+    }
+    if !(1..=12).contains(&plan.experiments.len()) {
+        return Err("a plan must contain between 1 and 12 experiments".into());
+    }
+    let mut ids = HashSet::new();
+    for (index, experiment) in plan.experiments.iter().enumerate() {
+        let number = index + 1;
+        if let Some(path) = &experiment.path
+            && (!path.starts_with('/')
+                || path.starts_with("//")
+                || path.contains('%')
+                || path.split('/').any(|p| matches!(p, "." | ".."))
+                || !valid_target(&plan.target_for(experiment)))
+        {
+            return Err(format!("experiment {number} needs an absolute local path"));
+        }
+        if !valid_id(&experiment.id) || !ids.insert(&experiment.id) {
+            return Err(format!(
+                "experiment {number} must have a unique id of 1 to 48 ASCII letters, digits, hyphens, or underscores, starting with a letter or digit"
+            ));
+        }
+        if faults::find(&experiment.fault).is_none() {
+            return Err(format!("experiment {number} has an unsupported fault"));
+        }
+        if !(100..=599).contains(&experiment.baseline) || !(100..=599).contains(&experiment.during)
+        {
+            return Err(format!(
+                "experiment {number} must use HTTP status codes from 100 to 599"
+            ));
+        }
+        if !(1..=3).contains(&experiment.requests) {
+            return Err(format!(
+                "experiment {number} must use between 1 and 3 requests per phase"
+            ));
+        }
+        if experiment
+            .max_ms
+            .is_some_and(|ms| !(1..=2000).contains(&ms))
+        {
+            return Err(format!(
+                "experiment {number} must use max_ms between 1 and 2000"
+            ));
+        }
+        if experiment.field.is_some() != experiment.value.is_some()
+            || experiment
+                .field
+                .as_deref()
+                .is_some_and(|pointer| !valid_pointer(pointer))
+        {
+            return Err(format!(
+                "experiment {number} must specify field as a JSON pointer and value together"
+            ));
+        }
+    }
+    Ok(plan)
+}
+
+fn compose_port(port: &serde_yaml::Value) -> Option<u16> {
+    if let Some(short) = port.as_str() {
+        let (published, target) = short.strip_prefix("127.0.0.1:")?.split_once(':')?;
+        parse_port(target.strip_suffix("/tcp").unwrap_or(target))?;
+        return parse_port(published);
+    }
+    if port.get("host_ip")?.as_str()? != "127.0.0.1" {
+        return None;
+    }
+    if port
+        .get("protocol")
+        .is_some_and(|protocol| protocol.as_str() != Some("tcp"))
+    {
+        return None;
+    }
+    let static_port = |value: &serde_yaml::Value| {
+        if let Some(value) = value.as_str() {
+            return parse_port(value);
+        }
+        u16::try_from(value.as_u64()?)
+            .ok()
+            .filter(|&port| port != 0)
+    };
+    static_port(port.get("target")?)?;
+    static_port(port.get("published")?)
+}
+
+fn discover_compose(dir: &Path) -> (Vec<String>, Option<u16>) {
+    let project = [
+        "compose.yaml",
+        "compose.yml",
+        "docker-compose.yaml",
+        "docker-compose.yml",
+    ]
+    .iter()
+    .find_map(|name| match read_yaml(&dir.join(name)) {
+        Ok(bytes) => Some(serde_yaml::from_slice::<serde_yaml::Value>(&bytes).ok()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(None),
+    })
+    .flatten();
+    let Some(services) = project
+        .as_ref()
+        .and_then(|project| project.get("services"))
+        .and_then(serde_yaml::Value::as_mapping)
+    else {
+        return (Vec::new(), None);
+    };
+    let mut names = Vec::new();
+    let mut ports = Vec::new();
+    for (name, service) in services {
+        let Some(name) = name.as_str() else { continue };
+        names.push(name.to_owned());
+        if let Some(entries) = service
+            .get("ports")
+            .and_then(serde_yaml::Value::as_sequence)
+        {
+            ports.extend(entries.iter().filter_map(compose_port));
+        }
+    }
+    names.sort();
+    let port = match ports.as_slice() {
+        [port] => Some(*port),
+        _ => None,
+    };
+    (names, port)
+}
+
+pub fn simulator() -> Plan {
+    Plan {
+        version: 1,
+        readiness: Default::default(),
+        target: DEFAULT_TARGET.into(),
+        experiments: faults::CATALOG
+            .iter()
+            .map(|fault| Experiment {
+                id: fault.id.into(),
+                fault: fault.id.into(),
+                correlate: false,
+                path: None,
+                baseline: 200,
+                during: fault.simulator_status(),
+                requests: 1,
+                max_ms: None,
+                field: None,
+                value: None,
+            })
+            .collect(),
+    }
+}
+
+pub fn init(dir: &Path) -> Result<Vec<String>, String> {
+    let (services, port) = discover_compose(dir);
+    let mut plan = simulator();
+    if let Some(port) = port {
+        plan.target = format!("http://127.0.0.1:{port}/");
+        for experiment in &mut plan.experiments {
+            experiment.during = 200;
+        }
+    }
+    let yaml = serde_yaml::to_string(&plan).map_err(|error| error.to_string())?;
+    let path = dir.join(PLAN_NAME);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| format!("could not create {}: {error}", path.display()))?;
+    file.write_all(yaml.as_bytes())
+        .map_err(|error| format!("could not write {}: {error}", path.display()))?;
+    Ok(services)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_discovers_a_port_preserves_existing_plans_and_limits_yaml() {
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("chaosys-plan-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("compose.yaml"),
+            "services:\n  db: {}\n  api:\n    ports: ['127.0.0.1:8080:80']\n",
+        )
+        .unwrap();
+        let names = init(&dir).unwrap();
+        let path = dir.join(PLAN_NAME);
+        let plan = load(&path).unwrap();
+        let original = fs::read(&path).unwrap();
+        assert!(init(&dir).is_err());
+        let retained = fs::read(&path).unwrap();
+        fs::write(&path, vec![b' '; MAX_YAML_BYTES as usize + 1]).unwrap();
+        let oversized = load(&path).unwrap_err();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(names, ["api", "db"]);
+        assert_eq!(plan.target, "http://127.0.0.1:8080/");
+        assert!(
+            plan.experiments
+                .iter()
+                .all(|experiment| experiment.during == 200)
+        );
+        assert_eq!(original, retained);
+        assert!(oversized.contains("YAML exceeds 256 KiB"));
+    }
+
+    #[test]
+    fn experiment_ids_are_bounded_and_ascii() {
+        assert!(valid_id("a-B_9"));
+        assert!(valid_id(&"a".repeat(48)));
+        assert!(!valid_id(&"a".repeat(49)));
+        for id in ["", "-start", "é", "space here", "sub/path"] {
+            assert!(!valid_id(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn simulator_defaults_match_the_faults() {
+        let plan = simulator();
+        assert_eq!(plan.target, DEFAULT_TARGET);
+        let statuses: Vec<_> = plan
+            .experiments
+            .iter()
+            .map(|experiment| experiment.during)
+            .collect();
+        assert_eq!(statuses, [429, 500, 503, 200]);
+    }
+
+    #[test]
+    fn target_is_an_explicit_loopback_http_path() {
+        assert!(valid_target("http://127.0.0.1:8080/api/status%20ok"));
+        for target in [
+            "http://127.0.0.1:047112/",
+            "http://127.0.0.1:8080/api/%2e./catalog",
+            "http://127.0.0.1:8080//catalog",
+            "https://127.0.0.1:8080/",
+            "http://localhost:8080/",
+            "http://127.0.0.1:0/",
+            "http://127.0.0.1:8080",
+            "http://127.0.0.1:8080@elsewhere/",
+            "http://127.0.0.1:8080/?secret",
+            "http://127.0.0.1:8080/#fragment",
+            "http://127.0.0.1:8080/%n",
+        ] {
+            assert!(!valid_target(target), "{target}");
+        }
+    }
+
+    #[test]
+    fn compose_ports_require_explicit_static_loopback_tcp() {
+        let examples = [
+            ("'127.0.0.1:8080:80/tcp'", Some(8080)),
+            ("'127.0.0.1:8080:80/udp'", None),
+            ("'8080:80'", None),
+            ("'127.0.0.1:${PORT}:80'", None),
+            (
+                "{host_ip: 127.0.0.1, published: '8080', target: 80}",
+                Some(8080),
+            ),
+            (
+                "{host_ip: 127.0.0.1, published: '8080-8081', target: 80}",
+                None,
+            ),
+            (
+                "{host_ip: 127.0.0.1, published: 8080, target: 80, protocol: udp}",
+                None,
+            ),
+        ];
+        for (yaml, wanted) in examples {
+            assert_eq!(compose_port(&serde_yaml::from_str(yaml).unwrap()), wanted);
+        }
+    }
+
+    #[test]
+    fn explicit_null_is_a_json_equality_value() {
+        let experiment: Experiment = serde_yaml::from_str(
+            "id: check\nfault: delay\nbaseline: 200\nduring: 200\nrequests: 1\nfield: /item\nvalue: null",
+        ).unwrap();
+        assert_eq!(experiment.value, Some(Value::Null));
+        assert!(valid_pointer("/item/~0/~1"));
+        assert!(!valid_pointer("/item/~2"));
+    }
+}

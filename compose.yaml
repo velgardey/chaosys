@@ -1,0 +1,45 @@
+x-fixture: &fixture
+  image: chaosys-fixture:local
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/health').then(r=>process.exit(r.ok?0:1))"]
+    interval: 1s
+    timeout: 3s
+    retries: 20
+
+services:
+  provider:
+    <<: *fixture
+    command: ["node", "provider.ts"]
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8081
+  payments:
+    <<: *fixture
+    build: examples/payments
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8080
+      PROVIDER: http://provider:8081
+      MODE: ${MODE:-faulty}
+    depends_on:
+      provider:
+        condition: service_healthy
+  cli:
+    image: chaosys-cli:local
+    build: .
+    command: ["demo", "payments"]
+    environment:
+      CHAOSYS_DOCKER: "1"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      payments:
+        condition: service_healthy
+
+networks:
+  default:
+    internal: true

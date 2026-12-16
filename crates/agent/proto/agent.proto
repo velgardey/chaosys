@@ -1,0 +1,27 @@
+syntax = "proto3";
+package chaosys.agent.v1;
+
+service Control {
+  rpc Capabilities(Empty) returns (CapabilitiesResponse);
+  rpc Activate(ActivateRequest) returns (ActivateResponse);
+  rpc Status(Empty) returns (StatusResponse);
+  rpc Clear(ClearRequest) returns (Empty);
+}
+
+message Empty {}
+message CapabilitiesResponse {
+  repeated string faults = 1;
+  bool supports_correlation = 2;
+}
+message ActivateRequest {
+  string fault = 1;
+  uint64 duration_ms = 2;
+  repeated string expected_traces = 3;
+}
+message ActivateResponse { string lease = 1; }
+message StatusResponse {
+  string lease = 1;
+  uint64 hit_count = 2;
+  uint64 correlated_count = 3;
+}
+message ClearRequest { string lease = 1; }

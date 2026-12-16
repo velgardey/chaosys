@@ -1,0 +1,22 @@
+name: CI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  resilience:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup toolchain install 1.91.1 --profile minimal --component rustfmt,clippy
+      - run: cargo +1.91.1 fmt --all --check
+      - run: cargo +1.91.1 clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo +1.91.1 test --workspace --locked
+      - run: python3 scripts/check-terminal.py
+      - run: node --test examples/payments/demo.test.ts
+      - run: ./workflow.sh
+      - run: ./demo.sh
+      - run: ./incidents.sh --json

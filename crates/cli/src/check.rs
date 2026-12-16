@@ -1,0 +1,187 @@
+//! One readiness run joins observed behavior, scope and independently supplied evidence.
+use crate::{
+    archive::{Imported, Observation, Report},
+    engine,
+    session::Session,
+    ui,
+};
+use chaosys_core::{contracts, discovery, gate::Gate, plan::Plan, verification::Verdict};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::Read,
+    path::Path,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+fn read_evidence(name: &str, age: u32) -> Result<Vec<u8>, String> {
+    let path = Path::new(name);
+    let meta = path
+        .symlink_metadata()
+        .map_err(|_| format!("{name}: missing evidence"))?;
+    if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
+        return Err(format!("{name}: expected regular file up to 4 MiB"));
+    }
+    if meta
+        .modified()
+        .ok()
+        .and_then(|m| m.elapsed().ok())
+        .is_none_or(|d| d > Duration::from_secs(60 * age as u64))
+    {
+        return Err(format!("{name}: stale evidence or invalid timestamp"));
+    }
+    let mut buf = vec![];
+    fs::File::open(path)
+        .and_then(|file| file.take(4 * 1024 * 1024 + 1).read_to_end(&mut buf))
+        .map_err(|_| format!("{name}: unreadable evidence"))?;
+    if buf.len() > 4 * 1024 * 1024 {
+        return Err("Evidence file too large".into());
+    }
+    Ok(buf)
+}
+
+fn imports(plan: &Plan, gate: &mut Gate) -> Vec<Imported> {
+    let mut records = vec![];
+    for e in &plan.readiness.evidence {
+        let bytes = match read_evidence(&e.name, e.max_age_minutes) {
+            Ok(b) => b,
+            Err(error) => {
+                gate.gaps.push(error);
+                continue;
+            }
+        };
+        let Ok(summary) = contracts::evaluate(&e.format, &bytes) else {
+            gate.gaps
+                .push(format!("{}: missing or invalid test results", e.name));
+            continue;
+        };
+        if summary.failed > 0 {
+            gate.failures.push(format!("{} has failed checks", e.name));
+        }
+        if summary.skipped > 0 || summary.passed + summary.failed == 0 {
+            gate.gaps
+                .push(format!("{} has skipped or missing checks", e.name));
+        }
+        records.push(Imported {
+            name: e.name.clone(),
+            format: e.format.clone(),
+            summary,
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+        });
+    }
+    records
+}
+
+pub fn discover(json: bool) -> Result<u8, String> {
+    let inventory = discovery::discover(Path::new("."))?;
+    if json {
+        println!("{}", json!(inventory));
+    } else {
+        for service in inventory.services {
+            ui::step(
+                &service.name,
+                &format!("{}  {}", service.kind, service.dependencies.join(", ")),
+            );
+        }
+        for route in inventory.routes {
+            ui::step("GET", &route);
+        }
+        for warning in inventory.warnings {
+            ui::step("Scope", &warning);
+        }
+    }
+    Ok(0)
+}
+
+pub async fn check(plan: Plan, json: bool) -> Result<u8, String> {
+    let inventory = discovery::discover(Path::new("."))?;
+    let plan_hash = format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&plan).map_err(|e| e.to_string())?)
+    );
+    let mut session = Session::open(false).await?;
+    let tests = engine::run(&mut session.client, &plan, !json).await;
+    session.close().await?;
+    let rows = tests?;
+    let mut gate = Gate::assess(&plan, &rows, &inventory.routes);
+    if plan.readiness.require_all_gets && inventory.incomplete_routes {
+        gate.gaps.push("OpenAPI route discovery incomplete".into());
+    }
+    let imports = imports(&plan, &mut gate);
+    let verdict = gate.verdict();
+    let mut results = vec![];
+    for row in rows {
+        let e = plan
+            .experiments
+            .iter()
+            .find(|e| e.id == row.id)
+            .ok_or("Unknown experiment result")?;
+        results.push(Observation {
+            path: plan.path_for(e).into(),
+            correlated: e.correlate,
+            row,
+        });
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut warnings = inventory.warnings;
+    if imports.is_empty() {
+        warnings.push("No external suites verified".to_owned());
+    }
+    let report = Report {
+        version: 1,
+        run_id: id,
+        created_unix: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        verdict,
+        plan_sha256: plan_hash,
+        scope: if plan.is_simulator() {
+            "simulator"
+        } else {
+            "application"
+        }
+        .into(),
+        planned: plan.experiments.len(),
+        results,
+        services: inventory.services,
+        routes: inventory.routes,
+        warnings,
+        gate,
+        imports,
+    };
+    report
+        .persist()
+        .map_err(|e| format!("Could not save readiness report: {e}"))?;
+    if json {
+        println!("{}", json!(report));
+    } else {
+        let gate = &report.gate;
+        for gap in &gate.gaps {
+            ui::outcome(false, "Gap", gap);
+        }
+        for failure in &gate.failures {
+            ui::outcome(false, "Failed", failure);
+        }
+        for error in &gate.errors {
+            ui::outcome(false, "Error", error);
+        }
+        for route in &gate.uncovered_routes {
+            ui::step("Untested GET", route);
+        }
+        for warning in &report.warnings {
+            ui::step("Scope", warning);
+        }
+        ui::outcome(
+            verdict == Verdict::Pass,
+            &format!("{verdict:?}"),
+            "Configured readiness checks only",
+        );
+        ui::step(
+            "Report",
+            &format!(".chaosys/runs/{}/report.html", report.run_id),
+        );
+    }
+    Ok(report.code())
+}

@@ -1,0 +1,22 @@
+version: 1
+target: http://127.0.0.1:48080/catalog
+experiments:
+  - id: pricing-outage
+    fault: http-503
+    baseline: 200
+    during: 200
+    requests: 2
+    correlate: true
+    field: /price_cents
+    value: 10000
+  - id: pricing-deadline
+    fault: delay
+    baseline: 200
+    during: 200
+    requests: 1
+    correlate: true
+    field: /price_cents
+    value: 10000
+readiness:
+  required_paths: [/catalog]
+  required_faults: [http-503, delay]

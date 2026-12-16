@@ -1,0 +1,10 @@
+openapi: 3.0.3
+info:
+  title: Chaosys catalog
+  version: 1.0.0
+paths:
+  /catalog:
+    get:
+      responses:
+        '200':
+          description: Product details including price in cents

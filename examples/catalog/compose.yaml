@@ -1,0 +1,21 @@
+services:
+  catalog:
+    build: .
+    environment:
+      FALLBACK: ${FALLBACK:-off}
+    network_mode: none
+    cap_drop: [ALL]
+    read_only: true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:48080/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 1s
+      timeout: 3s
+      retries: 15
+  cli:
+    image: chaosys-cli:local
+    network_mode: service:catalog
+    working_dir: /tmp
+    cap_drop: [ALL]
+    depends_on:
+      catalog:
+        condition: service_healthy
