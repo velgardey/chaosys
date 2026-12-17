@@ -31,29 +31,87 @@ struct Ranking {
     ranked_fault_ids: Vec<String>,
 }
 
-/// Build the same request as live ranking without reading a key or opening a socket.
-pub fn preview(plan: &Plan) -> Result<Value, String> {
-    let model = setting("CHAOSYS_AI_MODEL")?;
-    Ok(request_body(&model, &supported_fault_ids(plan)?))
+/// Resolve one destination for both preview and execution. An environment URL
+/// must never receive a key stored for a different endpoint.
+pub(crate) enum Planner {
+    Foundry(crate::ai_config::Profile),
+    Environment(String),
 }
 
-/// Request a fault ranking using CHAOSYS_AI_URL (the complete HTTPS chat
-/// completions URL), CHAOSYS_AI_MODEL (the deployment) and CHAOSYS_AI_KEY
-/// (the bearer token). The result contains suggested_experiment_ids.
-pub async fn suggest(plan: &Plan) -> Result<Value, String> {
-    let url = parse_url(&setting("CHAOSYS_AI_URL")?)?;
-    let model = setting("CHAOSYS_AI_MODEL")?;
-    let key = setting("CHAOSYS_AI_KEY")?;
-    let faults = supported_fault_ids(plan)?;
-    if faults.is_empty() {
-        return Ok(json!({ "suggested_experiment_ids": [] }));
+impl Planner {
+    pub fn environment_override() -> bool {
+        env::var_os("CHAOSYS_AI_URL").is_some() || env::var_os("CHAOSYS_AI_MODEL").is_some()
     }
 
-    let ranked = request_ranking(url, key, request_body(&model, &faults), &faults).await?;
+    pub fn destination(&self) -> String {
+        match self {
+            Self::Foundry(profile) => profile.endpoint.clone(),
+            Self::Environment(_) => env::var("CHAOSYS_AI_URL")
+                .ok()
+                .and_then(|raw| parse_url(&raw).ok())
+                .map_or_else(
+                    || "Environment override · no valid CHAOSYS_AI_URL".into(),
+                    |url| {
+                        format!(
+                            "Environment override · {}",
+                            url.origin().ascii_serialization()
+                        )
+                    },
+                ),
+        }
+    }
+
+    pub fn load() -> Result<Self, String> {
+        if Self::environment_override() {
+            return Ok(Self::Environment(setting("CHAOSYS_AI_MODEL")?));
+        }
+        crate::ai_config::load()?
+            .map(Self::Foundry)
+            .ok_or_else(|| "Run chaosys config ai to configure your Foundry deployment.".into())
+    }
+
+    pub fn model(&self) -> &str {
+        match self {
+            Self::Foundry(profile) => &profile.deployment,
+            Self::Environment(model) => model,
+        }
+    }
+
+    pub fn body(&self, mut request: Value) -> Value {
+        if let Self::Foundry(profile) = self {
+            request["max_completion_tokens"] = json!(4096);
+            if let Some(effort) = &profile.reasoning {
+                request["reasoning_effort"] = json!(effort);
+            }
+        }
+        request
+    }
+
+    pub async fn complete(&self, body: Value) -> Result<String, String> {
+        let (url, key) = match self {
+            Self::Foundry(profile) => (parse_url(&profile.endpoint)?, profile.key()?),
+            Self::Environment(_) => (
+                parse_url(&setting("CHAOSYS_AI_URL")?)?,
+                setting("CHAOSYS_AI_KEY")?,
+            ),
+        };
+        complete(url, key, body).await
+    }
+}
+
+pub fn preview(plan: &Plan) -> Result<Value, String> {
+    let planner = Planner::load()?;
+    Ok(planner.body(request_body(planner.model(), &supported_fault_ids(plan)?)))
+}
+
+pub async fn suggest(plan: &Plan) -> Result<Value, String> {
+    let planner = Planner::load()?;
+    let faults = supported_fault_ids(plan)?;
+    let request = planner.body(request_body(planner.model(), &faults));
+    let ranked = parse_ranking(&planner.complete(request).await?, &faults)?;
     Ok(json!({ "suggested_experiment_ids": experiment_ids(plan, &ranked) }))
 }
 
-/// Preview the exact outbound body offline, or reorder a locally generated draft.
 pub async fn order_draft(
     plan: &mut Plan,
     graph: &Application,
@@ -61,17 +119,17 @@ pub async fn order_draft(
 ) -> Result<Value, String> {
     plan::encode(plan)?;
     let faults = supported_fault_ids(plan)?;
-    let request = draft_request(&setting("CHAOSYS_AI_MODEL")?, &faults, plan, graph);
+    let planner = Planner::load()?;
+    let request = planner.body(draft_request(planner.model(), &faults, plan, graph));
     if preview {
         return Ok(request);
     }
-    let url = parse_url(&setting("CHAOSYS_AI_URL")?)?;
-    let ranked = request_ranking(url, setting("CHAOSYS_AI_KEY")?, request, &faults).await?;
+    let ranked = parse_ranking(&planner.complete(request).await?, &faults)?;
     apply_order(plan, &ranked)?;
     Ok(json!({ "ranked_fault_ids": ranked }))
 }
 
-fn apply_order(plan: &mut Plan, ranked: &[String]) -> Result<(), String> {
+pub(crate) fn apply_order(plan: &mut Plan, ranked: &[String]) -> Result<(), String> {
     let mut draft = plan.clone();
     // Stable sort keeps ties and all unranked experiments in their original order.
     draft.experiments.sort_by_key(|experiment| {
@@ -85,15 +143,13 @@ fn apply_order(plan: &mut Plan, ranked: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-async fn request_ranking(
-    url: Url,
-    key: String,
-    request: Value,
-    faults: &[&str],
-) -> Result<Vec<String>, String> {
+async fn complete(url: Url, key: String, request: Value) -> Result<String, String> {
+    if request.to_string().len() > 16 * 1024 {
+        return Err("AI request exceeds 16 KiB. Use offline setup.".into());
+    }
     let client = Client::builder()
         .redirect(Policy::none())
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(60))
         .build()
         .map_err(|_| "could not create the AI planner client".to_string())?;
     let mut response = client
@@ -123,7 +179,7 @@ async fn request_ranking(
     let [choice] = completion.choices.as_slice() else {
         return Err("AI planner must return exactly one choice".into());
     };
-    parse_ranking(&choice.message.content, faults)
+    Ok(choice.message.content.clone())
 }
 
 fn experiment_ids<'a>(plan: &'a Plan, ranked: &[String]) -> Vec<&'a str> {
@@ -202,13 +258,18 @@ fn chat_body(model: &str, instruction: &str, context: Value) -> Value {
 fn parse_ranking(content: &str, allowed: &[&str]) -> Result<Vec<String>, String> {
     let ranking: Ranking = serde_json::from_str(content)
         .map_err(|_| "invalid AI planner fault ranking".to_string())?;
+    validate_order(&ranking.ranked_fault_ids, allowed)?;
+    Ok(ranking.ranked_fault_ids)
+}
+
+pub(crate) fn validate_order(ids: &[String], allowed: &[&str]) -> Result<(), String> {
     let mut seen = HashSet::new();
-    for fault in &ranking.ranked_fault_ids {
+    for fault in ids {
         if !allowed.contains(&fault.as_str()) || !seen.insert(fault) {
             return Err("AI planner ranking contains an unknown or duplicate fault ID".into());
         }
     }
-    Ok(ranking.ranked_fault_ids)
+    Ok(())
 }
 
 fn supported_fault_ids(plan: &Plan) -> Result<Vec<&'static str>, String> {
@@ -356,5 +417,57 @@ mod tests {
         assert!(parse_url("https://example.test/v1/chat/completions").is_ok());
         assert!(parse_url("http://example.test/v1/chat/completions").is_err());
         assert!(parse_url("https://user:secret@example.test/v1/chat/completions").is_err());
+    }
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    // Call only the internal transport with a loopback URL. The user-facing
+    // URL parser still requires HTTPS and rejects embedded credentials.
+    #[tokio::test]
+    async fn completion_request_and_reply_match_the_chat_contract() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = Url::parse(&format!(
+            "http://{}/openai/v1/chat/completions",
+            listener.local_addr().unwrap()
+        ))
+        .unwrap();
+        let body = json!({"model":"local-test","reasoning_effort":"medium","messages":[]});
+        let request = body.clone();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut part = [0; 4096];
+            while !buf.ends_with(request.to_string().as_bytes()) {
+                let n = socket.read(&mut part).await.unwrap();
+                assert!(n > 0 && buf.len() < 8192);
+                buf.extend_from_slice(&part[..n]);
+            }
+            let wire = String::from_utf8(buf).unwrap().to_ascii_lowercase();
+            assert!(wire.starts_with("post /openai/v1/chat/completions "));
+            assert!(wire.contains("authorization: bearer test-key\r\n"));
+            let content = json!({"ranked_fault_ids":["delay"]});
+            let reply =
+                json!({"choices":[{"message":{"content":content.to_string()}}]}).to_string();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+        });
+        let result = complete(url, "test-key".into(), body).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(parse_ranking(&result, &["delay"]).unwrap(), ["delay"]);
     }
 }

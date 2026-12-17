@@ -8,6 +8,14 @@ Test what a backend returns when a dependency fails. The Rust CLI records a base
 
 Run `chaosys lab` for a local simulator with no Docker dependency. To test a deployment, use Docker Desktop in Linux container mode or a local Linux Engine with Compose v2. The package includes the worker and a three-service storefront. Its first check catches a missing price behind HTTP 200. Enable the fallback in the included fixture to verify the repair.
 
+## Start with the interactive menu
+
+Run `chaosys home` to inspect a project, search faults, configure AI or start a guided setup. Try `chaosys faults timeout` to filter the catalog. If a Compose file is missing or incompatible, setup can guide you through a separate two-image test fixture.
+
+For optional [Azure Foundry assistance](docs/foundry.md), run `chaosys config ai` once. Review `chaosys config show` and `chaosys setup --ai-preview`, then run `chaosys setup --ai` to approve a request for a dependency, GET and fault order. The normal wizard works offline.
+
+Try [database recovery exercises](docs/shop.md#transaction-failures-and-primary-outage) with `chaosys demo postgres` and `chaosys demo outage`. They run against disposable containers.
+
 ## Bring your own Compose application
 
 Run `chaosys discover` in a project directory to see services, ports, declared health checks and possible dependency links. It works offline and explains when an isolated test requires a smaller fixture. For a [supported application](docs/compose.md#compatibility-limits), use the desktop bundle or build the worker once with `sh scripts/build-cli.sh` from this checkout. Then run these commands in your private test directory.

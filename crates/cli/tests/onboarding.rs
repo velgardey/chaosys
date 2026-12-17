@@ -193,7 +193,7 @@ fn draft_preview_reveals_only_summary_and_never_creates_a_plan() {
     let context: Value =
         serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
     assert_eq!(context["service_count"], 3);
-    assert_eq!(context["fault_ids"].as_array().unwrap().len(), 8);
+    assert_eq!(context["fault_ids"].as_array().unwrap().len(), 12);
     for secret in ["PRICE_URL", "/cost", "7999", "hidden", "stock"] {
         assert!(!request.to_string().contains(secret));
     }
@@ -205,7 +205,7 @@ fn draft_preview_reveals_only_summary_and_never_creates_a_plan() {
     assert!(!dir.join("chaosys.yaml").exists());
     let plan = cli(dir, &args, 0);
     let tests = plan["plan"]["experiments"].as_array().unwrap();
-    assert_eq!(tests.len(), 8);
+    assert_eq!(tests.len(), 12);
     assert!(
         tests
             .iter()

@@ -107,3 +107,125 @@ fn explicit_run_reaches_compose_and_keeps_plan_when_docker_is_missing() {
     assert!(text.contains("Isolated Compose"), "{text}");
     plan::load(&tmp.path().join("chaosys.yaml")).unwrap();
 }
+
+#[test]
+fn setup_preview_uses_profile_without_a_key_and_excludes_repository_strings() {
+    let tmp = project();
+    let home = tempfile::tempdir().unwrap();
+    let canonical = home.path().canonicalize().unwrap();
+    let profile = canonical.join("chaosys");
+    fs::create_dir(&profile).unwrap();
+    let file = profile.join("ai.json");
+    fs::write(&file,r#"{"endpoint":"https://example.openai.azure.com","deployment":"example-luna","reasoning_effort":"medium","saved_key":true}"#).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&profile, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    fs::write(
+        tmp.path().join("openapi.yaml"),
+        "openapi: 3.0.1\npaths:\n  /product-private: {get: {}}\n  /secret/{id}: {get: {}}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_chaosys"))
+        .env_clear()
+        .env("XDG_CONFIG_HOME", &canonical)
+        .env("APPDATA", home.path())
+        .current_dir(tmp.path())
+        .args(["setup", "--ai-preview", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let body: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(body["model"], "example-luna");
+    assert_eq!(body["reasoning_effort"], "medium");
+    assert_eq!(body["max_completion_tokens"], 4096);
+    let hints: serde_json::Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        hints["get_routes"],
+        serde_json::json!([{"index":0,"kind":"catalog"}])
+    );
+    assert_eq!(hints["dependencies"][0]["kind"], "inventory");
+    for private in [
+        "private",
+        "hidden",
+        "stock",
+        "secret",
+        "9000",
+        "openai.azure.com",
+    ] {
+        assert!(!body.to_string().contains(private));
+    }
+    assert!(!tmp.path().join("chaosys.yaml").exists());
+}
+
+#[test]
+fn full_suite_requires_assertion_and_retains_all_checks() {
+    let dir = project();
+    let size = chaosys_core::faults::CATALOG.len();
+    setup(
+        dir.path(),
+        &format!("1\n/item\n/price\n20\ny\n{}\ny\nn\n", size + 2),
+        0,
+    );
+    let saved = plan::load(&dir.path().join("chaosys.yaml")).unwrap();
+    assert_eq!(saved.experiments.len(), size);
+    assert!(
+        saved
+            .experiments
+            .iter()
+            .all(|e| e.correlate && e.field.as_deref() == Some("/price"))
+    );
+}
+
+#[test]
+fn setup_without_compose_confines_the_plan_to_a_new_fixture() {
+    let temp = tempfile::tempdir().unwrap();
+    let answers = "y\napi:local\n8000\nPRICE_URL\nprice:local\n8001\n";
+    setup(temp.path(), &format!("{answers}n\n"), 0);
+    assert!(!temp.path().join("chaosys-lab").exists());
+    setup(
+        temp.path(),
+        &format!("{answers}y\n1\n/product\n\nn\n1\ny\nn\n"),
+        0,
+    );
+    assert!(!temp.path().join("chaosys.yaml").exists());
+    let saved = plan::load(&temp.path().join("chaosys-lab/chaosys.yaml")).unwrap();
+    assert_eq!(saved.target, "http://127.0.0.1:8000/product");
+}
+
+#[cfg(unix)]
+#[test]
+fn ai_setup_can_configure_then_decline_before_sending() {
+    let tmp = project();
+    let home = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_chaosys"))
+        .env_clear()
+        .env("HOME", home.path().canonicalize().unwrap())
+        .current_dir(tmp.path())
+        .args(["setup", "--ai"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            b"y\nhttps://example.openai.azure.com\nluna\nlow\nn\nn\n1\n/product\n\nn\n1\nn\n",
+        )
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    let text = String::from_utf8(result.stderr).unwrap();
+    assert!(result.status.success(), "{text}");
+    assert!(
+        text.contains("https://example.openai.azure.com/openai/v1/chat/completions")
+            && text.contains("Full GET target")
+    );
+    assert!(home.path().join(".config/chaosys/ai.json").exists());
+    assert!(!tmp.path().join("chaosys.yaml").exists());
+}

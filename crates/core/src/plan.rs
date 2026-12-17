@@ -247,11 +247,13 @@ pub fn validate(plan: &Plan) -> Result<(), String> {
         };
         if matches!(
             fault.effect,
-            faults::Effect::MalformedJson | faults::Effect::EmptyBody
+            faults::Effect::MalformedJson
+                | faults::Effect::EmptyBody
+                | faults::Effect::MissingFields
         ) && experiment.field.is_none()
         {
             return Err(format!(
-                "experiment {number} must verify a JSON field when the dependency returns an invalid body"
+                "experiment {number} must verify a JSON field for this response body fault"
             ));
         }
         if !(100..=599).contains(&experiment.baseline) || !(100..=599).contains(&experiment.during)
@@ -479,7 +481,7 @@ mod tests {
     #[test]
     fn expanded_plan_includes_the_full_catalog() {
         let mut plan = expanded();
-        for id in ["malformed-json", "empty-body"] {
+        for id in ["malformed-json", "empty-body", "missing-fields"] {
             assert!(validate(&plan).unwrap_err().contains("JSON field"));
             let case = plan.experiments.iter_mut().find(|e| e.id == id).unwrap();
             case.field = Some("/price".into());
@@ -502,6 +504,10 @@ mod tests {
                 ("http-504", 504),
                 ("malformed-json", 200),
                 ("empty-body", 200),
+                ("http-404", 404),
+                ("http-408", 408),
+                ("http-409", 409),
+                ("missing-fields", 200),
             ]
         );
     }

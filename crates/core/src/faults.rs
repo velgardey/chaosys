@@ -9,6 +9,7 @@ pub enum Effect {
     DelayMs(u64),
     MalformedJson,
     EmptyBody,
+    MissingFields,
 }
 
 #[derive(Serialize)]
@@ -24,7 +25,10 @@ impl Fault {
     pub fn simulator_status(&self) -> u16 {
         match self.effect {
             Effect::Respond(code) => code,
-            Effect::DelayMs(_) | Effect::MalformedJson | Effect::EmptyBody => 200,
+            Effect::DelayMs(_)
+            | Effect::MalformedJson
+            | Effect::EmptyBody
+            | Effect::MissingFields => 200,
         }
     }
 }
@@ -77,6 +81,30 @@ pub const CATALOG: &[Fault] = &[
         description: "Empty body with HTTP 200  ·  check missing data",
         default: false,
         effect: Effect::EmptyBody,
+    },
+    Fault {
+        id: "http-404",
+        description: "Not found  ·  check missing resource handling",
+        default: false,
+        effect: Effect::Respond(404),
+    },
+    Fault {
+        id: "http-408",
+        description: "Request timeout  ·  check retry behavior",
+        default: false,
+        effect: Effect::Respond(408),
+    },
+    Fault {
+        id: "http-409",
+        description: "Conflict  ·  check stale state handling",
+        default: false,
+        effect: Effect::Respond(409),
+    },
+    Fault {
+        id: "missing-fields",
+        description: "Empty JSON object with HTTP 200  ·  check required fields",
+        default: false,
+        effect: Effect::MissingFields,
     },
 ];
 

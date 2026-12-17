@@ -31,7 +31,7 @@ To inspect the complete evidence after running the script, copy `compose.yaml` a
 
 Run `python3 scripts/check-monitoring.py --extended` after the same build steps. This generates a fresh plan with `chaosys init --compose --extended` and applies the same JSON assertion and 600 ms budget to the route.
 
-In a local run, Grafana forwarded all five injected error codes (429, 500, 502, 503 and 504). Three other responses returned HTTP 200. One arrived after 759 ms, one contained malformed JSON and one had an empty body. The wrapper verified that Chaosys detected each violation, recorded exactly one correlated hit per experiment, cleared the fault and observed a valid response again.
+In a local run, Grafana forwarded all eight injected error codes (404, 408, 409, 429, 500, 502, 503 and 504). Four other responses returned HTTP 200. One arrived after 755 ms, one contained malformed JSON, one had an empty body and one had valid JSON without the expected status field. The wrapper verified that Chaosys detected each violation, recorded exactly one correlated hit per experiment, cleared the fault and observed a valid response again.
 
 ## What this proves
 

@@ -141,6 +141,10 @@ async fn expanded_faults_replace_both_simulator_and_proxy_responses() {
         ("http-504", 504),
         ("malformed-json", 200),
         ("empty-body", 200),
+        ("http-404", 404),
+        ("http-408", 408),
+        ("http-409", 409),
+        ("missing-fields", 200),
     ] {
         let lease = service
             .activate(Request::new(ActivateRequest {
@@ -166,6 +170,10 @@ async fn expanded_faults_replace_both_simulator_and_proxy_responses() {
                     assert_eq!(parts.headers[header::CONTENT_TYPE], "application/json");
                     assert!(!bytes.is_empty());
                     assert!(serde_json::from_slice::<serde_json::Value>(&bytes).is_err());
+                }
+                "missing-fields" => {
+                    assert_eq!(parts.headers[header::CONTENT_TYPE], "application/json");
+                    assert_eq!(bytes, "{}");
                 }
                 "empty-body" => assert!(bytes.is_empty()),
                 _ => assert_eq!(bytes, "simulated dependency fault"),

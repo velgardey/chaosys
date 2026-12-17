@@ -1,3 +1,5 @@
+mod advisor;
+mod ai_config;
 mod archive;
 mod bootstrap;
 mod check;
@@ -7,6 +9,7 @@ mod docker;
 mod engine;
 mod fixture;
 mod history;
+mod home;
 mod html;
 mod incidents;
 mod invariants;
@@ -57,10 +60,17 @@ async fn main() -> ExitCode {
             Ok(0)
         }
         ["bootstrap"] => bootstrap::bootstrap(json).await,
+        ["home"] => home::run(json).await,
+        ["faults", query] => home::faults(query, json),
+        ["config", args @ ..] => ai_config::dispatch(args, json),
+        ["setup", "--ai-preview"] => wizard::assisted(true, json).await,
+        ["setup", "--ai"] => wizard::assisted(false, json).await,
         ["setup"] => wizard::setup(json).await,
         ["prepare", args @ ..] => fixture::prepare(args, json),
         ["regress"] | ["regress", "--record"] => regression::run(words.len() == 2, json).await,
         ["demo", "replication"] => replication::demo(json).await,
+        ["demo", "outage"] => replication::outage(json).await,
+        ["demo", "postgres"] => lab::transactions::demo(json).await,
         ["verify", "invariants", path] => invariants::verify(path, json),
         ["verify", "incidents"] => return incidents::verify(json),
         ["demo", "payments"] => return payments::demo(json).await,

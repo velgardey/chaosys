@@ -14,9 +14,10 @@ serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
+rpassword = "7"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "fs"] }
 
 [target."cfg(windows)".dependencies]
 command-group = { version = "5", features = ["with-tokio"] }

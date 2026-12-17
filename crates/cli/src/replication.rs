@@ -1,4 +1,4 @@
-//! Exercise a detached replica in a disposable Redis pair. No user-selected hosts.
+//! Exercise replication and primary outages in a disposable Redis pair. No user-selected hosts.
 use crate::{
     docker::{Project, Signals, check, invoke},
     ui,
@@ -33,24 +33,42 @@ struct Prices {
     replica: u32,
 }
 
+fn replica_state(role: &Value) -> Option<&str> {
+    if role[0] == "slave" && role[1] == "primary" && role[2] == 6379 {
+        role[3].as_str()
+    } else {
+        None
+    }
+}
+
 fn connected(role: &Value) -> bool {
-    role[0] == "slave" && role[1] == "primary" && role[2] == 6379 && role[3] == "connected"
+    replica_state(role) == Some("connected")
 }
 
 impl Pair {
-    async fn redis(&mut self, service: &str, args: &[&str]) -> Result<Value, String> {
+    async fn redis_cli(
+        &mut self,
+        service: &str,
+        options: &[&str],
+        args: &[&str],
+    ) -> Result<(bool, Vec<u8>), String> {
         let mut cmd = self.project.compose();
-        cmd.args(["exec", "-T", service, "redis-cli", "-e", "--json"])
+        cmd.args(["exec", "-T", service, "redis-cli"])
+            .args(options)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
-        let (ok, out) = invoke(
+        invoke(
             &mut cmd,
             Some(&mut self.signals),
             Some(&[]),
             Duration::from_secs(5),
         )
-        .await?;
+        .await
+    }
+
+    async fn redis(&mut self, service: &str, args: &[&str]) -> Result<Value, String> {
+        let (ok, out) = self.redis_cli(service, &["-e", "--json"], args).await?;
         if !ok {
             return Err(format!("Redis {} failed on {service}.", args[0]));
         }
@@ -67,23 +85,28 @@ impl Pair {
         Ok(())
     }
 
+    async fn price(&mut self, service: &str) -> Result<u32, String> {
+        self.redis(service, &["GET", KEY])
+            .await?
+            .as_str()
+            .and_then(|price| price.parse::<u32>().ok())
+            .ok_or_else(|| format!("Missing or invalid price on {service}."))
+    }
+
     async fn prices(&mut self) -> Result<Prices, String> {
-        let mut read = async |service| {
-            self.redis(service, &["GET", KEY])
-                .await?
-                .as_str()
-                .and_then(|price| price.parse::<u32>().ok())
-                .ok_or_else(|| format!("Missing or invalid price on {service}."))
-        };
         Ok(Prices {
-            primary: read("primary").await?,
-            replica: read("replica").await?,
+            primary: self.price("primary").await?,
+            replica: self.price("replica").await?,
         })
     }
 
     async fn synchronize(&mut self, expected: u32) -> Result<Prices, String> {
         self.expect_ok("replica", &["REPLICAOF", "primary", "6379"])
             .await?;
+        self.await_prices(expected).await
+    }
+
+    async fn await_prices(&mut self, expected: u32) -> Result<Prices, String> {
         // Check the link as well as the data. A matching value alone could be stale.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         while tokio::time::Instant::now() < deadline {
@@ -98,7 +121,7 @@ impl Pair {
         Err("Redis replica did not converge before the timeout.".into())
     }
 
-    async fn run(&mut self) -> Result<(Prices, Prices, Prices), String> {
+    async fn start(&mut self) -> Result<(), String> {
         check(
             Some(&mut self.signals),
             self.project.compose().args([
@@ -107,15 +130,24 @@ impl Pair {
                 "--pull",
                 "never",
                 "--no-build",
+                "--no-recreate",
                 "--wait",
                 "--wait-timeout",
                 "24",
             ]),
             "Check local Docker access and preload redis:7.4-alpine.",
         )
-        .await?;
+        .await
+    }
+
+    async fn baseline(&mut self) -> Result<Prices, String> {
+        self.start().await?;
         self.expect_ok("primary", &["SET", KEY, "100"]).await?;
-        let baseline = self.synchronize(100).await?;
+        self.synchronize(100).await
+    }
+
+    async fn run(&mut self) -> Result<(Prices, Prices, Prices), String> {
+        let baseline = self.baseline().await?;
         self.expect_ok("replica", &["REPLICAOF", "NO", "ONE"])
             .await?;
         if self.redis("replica", &["ROLE"]).await?[0] != "master" {
@@ -131,6 +163,114 @@ impl Pair {
         let recovered = self.synchronize(125).await?;
         Ok((baseline, detached, recovered))
     }
+
+    async fn verify_readonly(&mut self) -> Result<(), String> {
+        // Without -e, the Redis error itself is available on stdout. A
+        // transport failure or any other Redis error must fail the exercise.
+        let (ok, out) = self
+            .redis_cli("replica", &["--raw"], &["SET", KEY, "999"])
+            .await?;
+        if !ok || !out.starts_with(b"READONLY ") {
+            return Err("Expected Redis READONLY when writing to the replica.".into());
+        }
+        Ok(())
+    }
+
+    async fn outage(&mut self) -> Result<Outage, String> {
+        let baseline = self.baseline().await?;
+        check(
+            Some(&mut self.signals),
+            self.project
+                .compose()
+                .args(["kill", "-s", "SIGKILL", "primary"]),
+            "Could not kill the isolated Redis primary.",
+        )
+        .await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let role = self.redis("replica", &["ROLE"]).await?;
+            if matches!(replica_state(&role), Some("connect" | "connecting")) {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err("Replica did not report a disconnected primary.".into());
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        self.verify_readonly().await?;
+        let last_read = self.price("replica").await?;
+        if last_read != baseline.primary {
+            return Err("Replica lost the last acknowledged price during the outage.".into());
+        }
+        self.start().await?;
+        // Require automatic reconnection and restoration before any new SET.
+        let restarted = self.await_prices(100).await?;
+        self.expect_ok("primary", &["SET", KEY, "125"]).await?;
+        let recovered = self.await_prices(125).await?;
+        Ok(Outage {
+            baseline,
+            last_read,
+            restarted,
+            recovered,
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct Outage {
+    baseline: Prices,
+    last_read: u32,
+    restarted: Prices,
+    recovered: Prices,
+}
+
+pub(crate) async fn outage(json: bool) -> Result<u8, String> {
+    if !json {
+        ui::banner("Redis primary outage");
+    }
+    let mut doc = document();
+    // Limit blocking DNS retries while Compose removes the stopped primary from DNS.
+    doc["services"]["replica"]["dns_opt"] = json!(["timeout:1", "attempts:1"]);
+    doc["services"]["primary"]["command"] = json!([
+        "redis-server",
+        "--save",
+        "",
+        "--appendonly",
+        "yes",
+        "--appendfsync",
+        "always",
+        "--repl-diskless-sync-delay",
+        "0"
+    ]);
+    let mut pair = Pair {
+        project: Project::new(&doc, json)?,
+        signals: Signals::new()?,
+    };
+    let result = pair.outage().await;
+    let report = pair.project.finish(result, json).await?;
+    if json {
+        println!(
+            "{}",
+            json!({"scope":"outage","verdict":"PASS","cleaned":true,
+        "link":"disconnected","replica_write":"READONLY","prices":report})
+        );
+    } else {
+        ui::step("Baseline", "Both nodes returned a price of 100 cents");
+        ui::step(
+            "Primary killed",
+            "Disconnected replica returned 100 cents and refused SET with READONLY",
+        );
+        ui::step(
+            "Restart",
+            "Primary restored 100 cents and replica reconnected",
+        );
+        ui::outcome(
+            true,
+            "outage",
+            "Verified replication of a new price of 125 cents",
+        );
+    }
+    Ok(0)
 }
 
 pub(crate) async fn demo(json: bool) -> Result<u8, String> {

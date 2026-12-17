@@ -35,6 +35,24 @@ fn confirm(question: &str) -> Result<bool, String> {
 }
 
 pub async fn setup(json: bool) -> Result<u8, String> {
+    run(None, json).await
+}
+
+pub async fn assisted(preview: bool, json: bool) -> Result<u8, String> {
+    run(Some(preview), json).await
+}
+
+async fn run(ai: Option<bool>, json: bool) -> Result<u8, String> {
+    if ai == Some(true) {
+        let dir = Path::new(".");
+        let edges = compose::candidates(dir)?;
+        if edges.is_empty() {
+            return Err("No eligible dependency. Run chaosys discover.".into());
+        }
+        let advisor = crate::advisor::Advisor::new(&application::discover(dir)?, &edges)?;
+        println!("{}", advisor.body);
+        return Ok(0);
+    }
     if json {
         return Err("Setup is interactive. Use chaosys init --compose with flags for JSON.".into());
     }
@@ -46,16 +64,84 @@ pub async fn setup(json: bool) -> Result<u8, String> {
     {
         return Err("chaosys.yaml already exists. Review it with chaosys plan.".into());
     }
+    let mut routes = match compose::candidates(dir) {
+        Ok(routes) if !routes.is_empty() => routes,
+        unavailable => {
+            let reason = unavailable
+                .err()
+                .unwrap_or_else(|| "No eligible HTTP dependency.".into());
+            ui::step("Compose", &reason);
+            if !confirm("Create a separate chaosys-lab from two prebuilt local images? [y/N]")? {
+                return Err(
+                    "Setup stopped. Run chaosys discover for compatibility details.".into(),
+                );
+            }
+            let app = prompt("Application image and tag")?;
+            let port = prompt("Application TCP port")?;
+            let variable = prompt("Dependency variable ending in _URL")?;
+            let dependency = prompt("HTTP dependency image and tag")?;
+            let upstream = prompt("Dependency TCP port")?;
+            if !confirm("Write chaosys-lab/compose.yaml and continue setup there? [y/N]")? {
+                return Ok(0);
+            }
+            crate::fixture::prepare(&[&app, &port, &variable, &dependency, &upstream], false)?;
+            // The CLI is a single-command process. All subsequent artifacts
+            // and Docker preparations must use the new fixture directory.
+            std::env::set_current_dir("chaosys-lab").map_err(|_| "Cannot enter chaosys-lab.")?;
+            ui::step(
+                "Working directory",
+                "chaosys-lab · run future commands from that folder",
+            );
+            compose::candidates(dir)?
+        }
+    };
     let graph = application::discover(dir)?;
-    let routes = compose::candidates(dir)?;
-    if routes.is_empty() {
-        return Err("No eligible HTTP dependency. See chaosys discover.".into());
+    let mut defaults = None;
+    if ai.is_some() {
+        if !crate::suggest::Planner::environment_override() && crate::ai_config::load()?.is_none() {
+            if !confirm("No AI profile. Configure Azure Foundry now? [y/N]")? {
+                return Err("No AI request sent. Use chaosys setup to continue offline.".into());
+            }
+            crate::ai_config::dispatch(&["ai"], false)?;
+        }
+        let advisor = crate::advisor::Advisor::new(&graph, &routes)?;
+        ui::banner("AI setup  /  request preview");
+        eprintln!("  Destination  {}", advisor.destination());
+        eprintln!(
+            "{}",
+            serde_json::to_string_pretty(&advisor.body).map_err(|e| e.to_string())?
+        );
+        if confirm("Send this request to the configured model? Usage may incur charges [y/N]")? {
+            let spinner = (!cfg!(windows))
+                .then(|| ui::Spinner::start("Choosing a dependency, GET and fault order"));
+            let result = advisor.propose().await;
+            drop(spinner);
+            match result {
+                Ok(hint) => {
+                    routes.swap(0, hint.edge);
+                    defaults = Some(hint);
+                }
+                Err(e) => {
+                    ui::outcome(false, "AI unavailable", &e);
+                    if !confirm("Continue offline? [y/N]")? {
+                        return Err("No plan written.".into());
+                    }
+                }
+            }
+        }
     }
     ui::banner("1/5  Choose a dependency");
-    ui::step(
-        "Offline",
-        "Nothing is written or started during the preview",
-    );
+    if defaults.is_some() {
+        ui::step(
+            "AI suggestion",
+            "First dependency and default GET. Review both before saving.",
+        );
+    } else {
+        ui::step(
+            "Offline",
+            "Nothing is written or started during the preview",
+        );
+    }
     for (n, b) in routes.iter().enumerate() {
         ui::step(
             &(n + 1).to_string(),
@@ -65,8 +151,11 @@ pub async fn setup(json: bool) -> Result<u8, String> {
     let edge = &routes[choose("Dependency [1]", routes.len())?];
 
     ui::banner("2/5  Choose a read-only request");
-    let default = onboarding::default_path(&graph);
-    ui::step("Default GET", default);
+    let default = defaults.as_ref().map_or_else(
+        || onboarding::default_path(&graph),
+        |hint| hint.path.as_str(),
+    );
+    ui::menu_item("Default GET", default);
     ui::step("Expect", "HTTP 200 before, during and after each fault");
     let mut options = Options::default();
     let mut preview = onboarding::draft(dir, Some(edge.clone()), "/", &options)?;
@@ -128,7 +217,9 @@ pub async fn setup(json: bool) -> Result<u8, String> {
             options.assertion.is_some()
                 || !matches!(
                     f.effect,
-                    faults::Effect::MalformedJson | faults::Effect::EmptyBody
+                    faults::Effect::MalformedJson
+                        | faults::Effect::EmptyBody
+                        | faults::Effect::MissingFields
                 )
         })
         .collect();
@@ -138,11 +229,33 @@ pub async fn setup(json: bool) -> Result<u8, String> {
     if options.assertion.is_none() {
         ui::step("Scope", "Invalid response bodies require a JSON assertion");
     }
-    let choice = choose("Fault or suite [1]", choices.len() + 1)?;
-    if choice > 0 {
+    let extended = options.assertion.is_some();
+    if extended {
+        ui::step(
+            &(choices.len() + 2).to_string(),
+            "Full suite · all catalog faults, including invalid responses",
+        );
+    }
+    if let Some(hint) = &defaults {
+        ui::step("Suggested order", &hint.order.join(" → "));
+        ui::step(
+            "Scope",
+            "Reorders the chosen suite. All selected checks stay enabled.",
+        );
+    }
+    let choice = choose(
+        "Fault or suite [1]",
+        choices.len() + 1 + usize::from(extended),
+    )?;
+    if choice > choices.len() {
+        options.extended = true;
+    } else if choice > 0 {
         options.fault = Some(choices[choice - 1].id);
     }
-    let plan = onboarding::draft(dir, Some(edge.clone()), default, &options)?;
+    let mut plan = onboarding::draft(dir, Some(edge.clone()), default, &options)?;
+    if let Some(hint) = defaults {
+        crate::suggest::apply_order(&mut plan, &hint.order)?;
+    }
 
     ui::banner("5/5  Review chaosys.yaml");
     ui::step(
@@ -156,6 +269,7 @@ pub async fn setup(json: bool) -> Result<u8, String> {
         "Isolation",
         "Private network, no published ports or host mounts",
     );
+    ui::menu_item("Full GET target", &plan.target);
     workflow::list_plan(&plan);
     if let Some((pointer, value)) = &options.assertion {
         ui::step("Expected", &format!("{pointer} = {value}"));

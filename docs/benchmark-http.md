@@ -31,3 +31,9 @@ In one Linux Docker run, all five proxies forwarded the injected errors, returne
 | Traefik | 429, 500, 503 | 758 ms | 4/4 |
 
 The [static discovery benchmark](discovery-benchmark.md) uses a separate set of five application manifests. Those projects were inspected offline only.
+
+## Extended contract
+
+Run `python3 scripts/benchmark-http.py --extended` to also require a price of 10000 cents. In one Linux run, all five proxies completed all 12 experiments with one correlated hit per experiment and successful recovery. Each forwarded the eight HTTP errors. Three HTTP 200 replies per proxy violated the price contract through malformed JSON, an empty body or a missing field. The delayed response passed because this plan has no latency budget. The [monitoring exercise](monitoring.md) demonstrates a stricter deadline.
+
+The two-service catalog check in `scripts/check-extended.py` runs after `scripts/check-compose.sh`. Its guided plan detected 12 missing prices behind HTTP 200 with the fallback off. The same 12 cases passed after the fallback was enabled. This fixed-price example does not justify using stale prices in production.

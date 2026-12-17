@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Opt-in live proxy benchmark. See docs/benchmark-http.md."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -38,27 +39,37 @@ def build():
         )
 
 
-def verify(report):
+def verify(report, extended):
+    codes = dict(STATUS)
+    if extended:
+        codes.update({"http-404": 404, "http-408": 408, "http-409": 409,
+                      "http-502": 502, "http-504": 504, "empty-body": 200,
+                      "malformed-json": 200, "missing-fields": 200})
     rows = report["results"]
-    if (report["verdict"] != "FAIL" or report["planned"] != len(STATUS)
-            or len(rows) != len(STATUS) or {r["fault"] for r in rows} != STATUS.keys()):
+    if (report["verdict"] != "FAIL" or report["planned"] != len(codes)
+            or len(rows) != len(codes) or {r["fault"] for r in rows} != codes.keys()):
         raise ValueError(report)
     for row in rows:
         fault = row["fault"]
-        expected = STATUS[fault]
-        if (row["verdict"] != ("PASS" if expected == 200 else "FAIL")
+        expected = codes[fault]
+        if (row["verdict"] != ("PASS" if fault == "delay" else "FAIL")
                 or row["hits"] != 1 or row["cleared"] is not True):
             raise ValueError(row)
         for phase in ("baseline", "during", "recovery"):
             sample, = row[phase]
             status = expected if phase == "during" else 200
-            if sample["status"] != status or sample["error"]:
+            bad_json = extended and phase == "during" and (expected != 200 or fault in {"empty-body", "malformed-json"})
+            if sample["status"] != status or sample["error"] != ("expected JSON" if bad_json else None):
                 raise ValueError(row)
+            if extended and status == 200 and not bad_json:
+                should_match = phase != "during" or fault != "missing-fields"
+                if sample["assertion"] is not should_match:
+                    raise ValueError(row)
         if fault == "delay" and row["during"][0]["elapsed_ms"] < 750:
             raise ValueError(row)
 
 
-def exercise(name, project):
+def exercise(name, project, extended):
     (project / "compose.yaml").write_text(f"""services:
   {name}:
     image: chaosys-bench-{name}:local
@@ -82,16 +93,19 @@ def exercise(name, project):
     if [s["name"] for s in inventory["services"]] != sorted([name, "pricing"]):
         raise ValueError(inventory)
     invoke("init", "--compose", name, "PRICING_URL", "--path", "/price",
-           "--trace")
+           "--trace", *(["--extended", "--assert", "/price_cents", "10000"] if extended else []))
     report = invoke("run", code=1)
-    verify(report)
+    verify(report, extended)
     if invoke("inspect", code=1) != report:
         raise ValueError("Saved report differs from live output")
     print(json.dumps({"server": name, "image": IMAGES[name], "report": report}), flush=True)
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--extended", action="store_true", help="Verify JSON and all HTTP faults")
+    args = parser.parse_args()
     build()
     for server in IMAGES:
         with TemporaryDirectory() as directory:
-            exercise(server, Path(directory))
+            exercise(server, Path(directory), args.extended)

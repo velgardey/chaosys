@@ -72,7 +72,7 @@ pub(crate) struct Options {
     pub(crate) assertion: Option<(String, Value)>,
     pub(crate) trace: bool,
     seed: Option<u32>,
-    extended: bool,
+    pub(crate) extended: bool,
     max_ms: Option<u64>,
     ai: Option<AiMode>,
 }

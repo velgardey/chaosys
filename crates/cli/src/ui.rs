@@ -46,63 +46,183 @@ fn line(prefix: &str, label: &str, detail: &str) -> String {
         format!("{prefix} {label} · {}", clean(detail, remaining))
     }
 }
-pub fn help() {
-    let fancy = styled() && io::stdout().is_terminal();
-    let (accent, muted, reset) = if fancy {
-        ("\x1b[1;36m", "\x1b[33m", "\x1b[0m")
+fn heading(title: &str) {
+    if styled() && io::stdout().is_terminal() {
+        println!("\n  \x1b[1;36m{title}\x1b[0m");
     } else {
-        ("", "", "")
-    };
-    println!(
-        r#"
-  {accent}╭─╮ ╭╮  ╭─╮    CHAOSYS{reset}  {muted}v{version}{reset}
-  {accent}╯ ╰─╯╰──╯ ╰{reset}    Test a failure. Verify recovery.
+        println!("\n  {title}");
+    }
+}
 
-  {muted}QUICK START{reset}    chaosys lab
-                 Run four isolated HTTP controls in this directory.
+fn wrap(text: &str, indent: usize, columns: usize) -> String {
+    let mut output = String::new();
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        if used > 0 && used + 1 + word.len() > columns {
+            output.push('\n');
+            output.push_str(&" ".repeat(indent));
+            used = 0;
+        }
+        if used > 0 {
+            output.push(' ');
+            used += 1;
+        } else {
+            used = indent;
+        }
+        output.push_str(word);
+        used += word.len();
+    }
+    output
+}
 
-  {accent}Your application{reset}
-    setup         Choose a dependency, request and fault interactively
-    prepare APP_IMAGE APP_PORT VARIABLE_URL DEP_IMAGE DEP_PORT
-                 Create a separate two-service fixture in chaosys-lab/
-    bootstrap     Verify and load the packaged Docker images
-    regress --record  Pin a passing readiness run as a local baseline
-    regress       Rerun and compare against that baseline
+// Stack the description below the command when two columns would crowd it.
+fn row(label: &str, detail: &str, columns: usize) -> String {
+    if columns < 60 || label.len() > 22 {
+        let name = if label.len() + 2 > columns {
+            wrap(label, 2, columns)
+        } else {
+            label.into()
+        };
+        format!("  {name}\n    {}", wrap(detail, 4, columns))
+    } else {
+        format!("  {label:22}  {}", wrap(detail, 26, columns))
+    }
+}
 
-  {accent}Project{reset}
-    discover      Inventory local Compose and OpenAPI files
-    init --compose --guided  Choose a dependency and draft an isolated plan
-    compose init [APP VARIABLE] [--path /route] [--assert POINTER JSON] [--trace] [--seed N]
-                 [--extended] [--max-ms N] [--ai-preview | --ai]
-    test          Run the reviewed readiness checks and save a report
-    compose plan  Preview dependency routing without starting Docker
-    compose doctor  Validate isolation, Docker and local images
-    compose run   Run exploratory tests inside a disposable project
-    compose check  Evaluate readiness and archive evidence on the host
-    check         Evaluate application readiness and save evidence
-    report [UUID] Read a saved readiness report
-    compare UUID  Compare a previous check to the latest
-    init          Discover Compose services and create chaosys.yaml
-    faults        Browse simulator faults and Docker incidents
-    plan          Review the target, expectations and request counts
-    doctor        Check agent readiness and the first baseline
-    run [ID]      Run the whole plan or one experiment
-    inspect [ID]  Read the latest report
+pub(crate) fn menu_item(label: &str, detail: &str) {
+    eprintln!("{}", row(label, detail, width()));
+}
 
-  {accent}Tools{reset}
-    agent         Serve a local dependency using CHAOSYS_TOKEN
-    suggest --preview  Inspect the AI request offline
-    suggest       Rank planned experiments through optional AI
-    demo replication  Disconnect a Redis replica and verify convergence
-    demo shop [faulty|fixed]   Compare order, inventory and payment evidence
-    demo dependencies  Exercise PostgreSQL contention and Redis stale reads
-    demo payments Test the running payment fixtures
-    verify invariants FILE  Check JSON facts from stdin against a YAML policy
-    verify incidents   Evaluate lab measurements from stdin
+fn group(title: &str, commands: &[(&str, &str)]) {
+    heading(title);
+    for (label, detail) in commands {
+        println!("{}", row(label, detail, width()));
+    }
+}
 
-  Append {muted}--json{reset} for structured output. Set NO_COLOR for plain text.
-"#,
-        version = env!("CARGO_PKG_VERSION")
+pub(crate) fn demos() {
+    group(
+        "Demos  /  chaosys demo NAME",
+        &[
+            (
+                "demo postgres",
+                "Check rollback after PostgreSQL errors and disconnects",
+            ),
+            (
+                "demo outage",
+                "Check replica safety after a Redis primary outage",
+            ),
+            (
+                "demo dependencies",
+                "Check PostgreSQL contention and stale Redis reads",
+            ),
+            (
+                "demo replication",
+                "Disconnect a Redis replica and verify convergence",
+            ),
+            (
+                "demo shop [faulty|fixed]",
+                "Compare orders, inventory and payment evidence",
+            ),
+            ("demo payments", "Test running payment fixtures"),
+        ],
+    );
+}
+
+pub fn help() {
+    if width() >= 36 {
+        heading(concat!(
+            "╭─╮ ╭╮  ╭─╮    CHAOSYS  v",
+            env!("CARGO_PKG_VERSION")
+        ));
+        println!("  ╯ ╰─╯╰──╯ ╰    Verify recovery");
+    } else {
+        heading(concat!("CHAOSYS  v", env!("CARGO_PKG_VERSION")));
+    }
+    group(
+        "Quick start",
+        &[
+            ("chaosys home", "Choose a task from the menu"),
+            (
+                "chaosys lab",
+                "Run four local HTTP controls without Docker or AI",
+            ),
+            (
+                "chaosys faults [text]",
+                "Browse faults or search by name and description",
+            ),
+        ],
+    );
+    group(
+        "Your application",
+        &[
+            ("discover", "Inventory Compose and OpenAPI files offline"),
+            ("setup", "Choose a dependency, request and fault"),
+            ("plan", "Review targets and expectations offline"),
+            (
+                "doctor",
+                "Check the agent and baseline or Compose prerequisites",
+            ),
+            ("run [ID]", "Explore a plan or a single local experiment"),
+            ("test / check", "Check readiness and archive evidence"),
+            ("inspect [ID]", "Read the latest lab or exploratory result"),
+            ("report [UUID]", "Read a readiness report"),
+            ("compare UUID", "Compare a previous check with the latest"),
+            (
+                "regress [--record]",
+                "Compare with a baseline or record a passing check",
+            ),
+        ],
+    );
+    group(
+        "Optional AI",
+        &[
+            ("config show", "Review settings without exposing secrets"),
+            ("config ai", "Configure AI interactively"),
+            ("setup --ai-preview", "Preview the setup request offline"),
+            ("setup --ai", "Request help with setup"),
+            (
+                "suggest [--preview]",
+                "Rank experiments or preview the request offline",
+            ),
+        ],
+    );
+    demos();
+    group(
+        "Tools",
+        &[
+            ("bootstrap", "Load packaged Docker images"),
+            (
+                "prepare APP_IMAGE APP_PORT VARIABLE_URL DEP_IMAGE DEP_PORT",
+                "Create a two-service fixture in chaosys-lab/",
+            ),
+            ("init", "Create chaosys.yaml"),
+            (
+                "init --compose --guided",
+                "Choose a dependency and draft an isolated plan",
+            ),
+            (
+                "compose init [APP VARIABLE]",
+                "[--path /route] [--assert POINTER JSON] [--trace] [--seed N] [--extended] [--max-ms N] [--ai-preview | --ai]",
+            ),
+            (
+                "compose ACTION",
+                "Use plan, doctor, run or check in an isolated project",
+            ),
+            ("agent", "Serve a local dependency with CHAOSYS_TOKEN"),
+            (
+                "verify invariants FILE",
+                "Check JSON facts from stdin against a YAML policy",
+            ),
+            ("verify incidents", "Evaluate lab measurements from stdin"),
+        ],
+    );
+    group(
+        "Output",
+        &[
+            ("--json", "Append for structured output in scripts"),
+            ("NO_COLOR", "Set for plain output"),
+        ],
     );
 }
 pub fn banner(title: &str) {

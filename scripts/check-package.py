@@ -25,6 +25,17 @@ with tempfile.TemporaryDirectory() as work:
     package = Path(work) / name
     binary = package / ("chaosys.exe" if windows else "chaosys")
     example = package / "example"
+    # Use a disposable profile and an offline preview. No API key is needed.
+    profile = Path(work).resolve() / "settings"
+    env = dict(os.environ, XDG_CONFIG_HOME=str(profile), APPDATA=str(profile))
+    for key in ("CHAOSYS_AI_URL", "CHAOSYS_AI_KEY", "CHAOSYS_AI_MODEL"):
+        env.pop(key, None)
+    subprocess.run([binary, "config", "ai"], env=env, cwd=example, check=True, timeout=15,
+                   input="https://sample.openai.azure.com\ntest-model\nlow\nn\n", text=True)
+    preview = json.loads(subprocess.check_output(
+        [binary, "setup", "--ai-preview", "--json"], env=env, cwd=example, timeout=15))
+    if preview["reasoning_effort"] != "low" or preview["model"] != "test-model":
+        raise RuntimeError("Packaged AI configuration failed")
     if run("lab")["verdict"] != "PASS":
         raise RuntimeError("Packaged simulator did not pass")
     if sys.platform == "linux":

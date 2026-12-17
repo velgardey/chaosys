@@ -43,3 +43,12 @@ The provider keeps synthetic charges in memory and deliberately returns 504 for 
 ## Redis replication exercise
 
 With the trusted `redis:7.4-alpine` image available locally, run `chaosys demo replication`. Chaosys creates an isolated primary and replica, confirms both read 100 cents, detaches the replica and updates the primary to 125. It verifies the stale 100-cent read, rejoins the replica, waits for the connected role and matching 125-cent reads, and removes the project. This exercises controlled divergence and convergence. It does not simulate a network partition, Redis Cluster quorum or automatic failover.
+
+## Transaction failures and primary outage
+
+Use a trusted disposable Docker engine with Compose v2 and preloaded `postgres:17-alpine` and `redis:7.4-alpine` images. These commands manage fresh projects and never target an existing database.
+
+- `chaosys demo postgres` terminates an uncommitted writer, times out a statement after an update, and attempts a forbidden read-only write. It checks that stock remains at 10 after each failed transaction and drops to 9 after a valid commit.
+- `chaosys demo outage` kills the disposable Redis primary, confirms a disconnected replica can read the last value and rejects writes, then restarts the original primary with its append-only log. The test checks automatic reconnection, preservation of the initial price and propagation of a new price. It does not promote a replica or verify quorum.
+
+Use `--json` for machine-readable observations. The CI checks are `scripts/check-transactions.py` and `scripts/check-failover.py`. They verify the database symptoms and project cleanup. Application retry and consistency policies need their own workflows.

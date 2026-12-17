@@ -1,6 +1,6 @@
 # Test an application you already own
 
-Use a private test directory and local images that contain only synthetic data. You can inspect a project before installing Docker. Execution requires Linux, a local Docker Engine supporting isolated bridge gateways, Compose v2 and a matching worker image. Build the CLI and worker once from the same Chaosys checkout.
+Use a private test directory and local images that contain only synthetic data. You can inspect a project before installing Docker. Execution requires a local Docker Engine running Linux containers with isolated bridge gateway support, Compose v2 and a matching worker image. Use the [desktop bundle](install-desktop.md) or build the CLI and worker once from the same Chaosys checkout.
 
 ```sh
 cargo install --path crates/cli --locked
@@ -75,16 +75,22 @@ The four default experiments remain available without `--extended`. The expanded
 
 | Fault | What the caller receives | Question to verify |
 | --- | --- | --- |
+| `http-404` | Not Found | Is an unavailable resource handled safely? |
+| `http-408` | Request Timeout | Does the caller distinguish this response from a lost connection? |
+| `http-409` | Conflict | Does the client handle a conflicting state? |
+| `missing-fields` | HTTP 200 with `{}` | Does the caller detect a missing business field? |
 | `http-502` | Bad Gateway | Can a failed upstream be handled safely? |
 | `http-504` | Gateway Timeout | Does the caller handle a timeout response? |
 | `malformed-json` | HTTP 200 and truncated JSON | Does a parser failure lose the expected value? |
 | `empty-body` | HTTP 200 without a body | Does missing data become an incorrect success? |
 
-A 504 is an immediate HTTP response. The delay experiment separately adds 750 ms before forwarding. Neither simulates a dropped TCP connection. The two invalid-body cases require JSON assertions even in manually edited plans. The CLI checks the application's final response. Only use `--trace` when the application forwards the trace header.
+A 504 is an immediate HTTP response. The delay experiment separately adds 750 ms before forwarding. Neither simulates a dropped TCP connection. All three response-body faults require JSON assertions even in manually edited plans. The CLI checks the application's final response. Only use `--trace` when the application forwards the trace header.
 
 `--max-ms` accepts 1–2000 and sets a per-GET deadline on every generated experiment. Review that limit against your actual service objective. Reports warn about omitted HTTP faults and missing delay budgets. Use `readiness.required_faults` to make specific omissions block a release. An HTTP pass does not certify database recovery.
 
 ## Preview optional AI ordering
+
+See [Foundry setup](foundry.md) for the interactive profile, reasoning controls and `chaosys setup --ai`. The following environment-only method is also available for compatible providers.
 
 For a GPT-6 Luna deployment with a compatible HTTPS Chat Completions endpoint, set `CHAOSYS_AI_MODEL` to your deployment identifier. Append `--ai-preview --json` to a noninteractive Compose initialization command to inspect the request. Preview works without a credential, network access or plan creation.
 

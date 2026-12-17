@@ -275,6 +275,9 @@ async fn fault_response(fault: Option<Effect>) -> Option<axum::response::Respons
             Some(([(header::CONTENT_TYPE, "application/json")], r#"{"value":"#).into_response())
         }
         Effect::EmptyBody => Some(StatusCode::OK.into_response()),
+        Effect::MissingFields => {
+            Some(([(header::CONTENT_TYPE, "application/json")], "{}").into_response())
+        }
         Effect::DelayMs(ms) => {
             tokio::time::sleep(Duration::from_millis(ms)).await;
             None

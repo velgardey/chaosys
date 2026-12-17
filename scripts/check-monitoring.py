@@ -29,7 +29,9 @@ def verify(report, extended):
     expected = {"http-503": 503, "delay": 200}
     if extended:
         expected.update({"http-429": 429, "http-500": 500, "http-502": 502,
-                         "http-504": 504, "malformed-json": 200, "empty-body": 200})
+                         "http-504": 504, "malformed-json": 200, "empty-body": 200,
+                         "http-404": 404, "http-408": 408, "http-409": 409,
+                         "missing-fields": 200})
     rows = report["results"]
     if (report["verdict"] != "FAIL" or report["planned"] != len(expected)
             or len(rows) != len(expected) or report["gaps"] or report["errors"]
@@ -53,6 +55,10 @@ def verify(report, extended):
                 raise ValueError(row)
         elif fault in {"malformed-json", "empty-body"}:
             if during["error"] != "expected JSON":
+                raise ValueError(row)
+        elif fault == "missing-fields":
+            if (during["error"] or during["assertion"] is not False
+                    or "JSON assertion failed" not in row["reason"]):
                 raise ValueError(row)
         elif f"received {expected[fault]}" not in row["reason"]:
             raise ValueError(row)
@@ -80,7 +86,7 @@ def exercise(extended):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--extended", action="store_true", help="generate and exercise all eight faults")
+    parser.add_argument("--extended", action="store_true", help="generate and exercise the full fault catalog")
     args = parser.parse_args()
     prepare_images()
     verify(exercise(args.extended), args.extended)

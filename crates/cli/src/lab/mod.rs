@@ -3,6 +3,7 @@
 mod postgres;
 mod redis;
 pub(crate) mod shop;
+pub(crate) mod transactions;
 
 use crate::{
     docker::{Project, Signals, check, invoke},

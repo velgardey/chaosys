@@ -13,7 +13,9 @@
 - Desktop package builds with bundled worker and storefront images, interactive setup, two-image fixture generation, local regression baselines and a disposable Redis replication exercise.
 - Readiness checks, static discovery, saved reports and same-plan comparisons, with optional k6 and JUnit evidence.
 - Optional ranking of existing or newly drafted experiments through a configured chat completions endpoint.
-- Eight HTTP fault options and separate disposable database controls for row locks, blocked reads, stale prices and wrong-type cache entries.
+- Twelve HTTP fault options and separate disposable database controls for row locks, blocked reads, stale prices and wrong-type cache entries.
+
+- Interactive Azure Foundry configuration, reviewed dependency and GET suggestions, PostgreSQL rollback checks and a Redis primary restart lab.
 
 ## Next engineering milestones
 

@@ -22,7 +22,7 @@ The Rust workspace separates three responsibilities.
 | Package | Responsibility |
 | --- | --- |
 | [chaosys-core](crates/core/src) | Strict plans, the fault catalogue, offline decisions about measured evidence |
-| [chaosys](crates/cli/src) | Command routing, terminal output, agent sessions, HTTP workloads, experiment scheduling, saved reports and optional AI ranking |
+| [chaosys](crates/cli/src) | Command routing, terminal output, agent sessions, HTTP workloads, experiment scheduling, saved reports and optional AI planning |
 | [chaosys-agent](crates/agent/src) | Tonic client and server, authentication, single-lease lifecycle, recovery journal and simulated HTTP dependency |
 
 The plan parser accepts a small, versioned schema. Unknown fields and unsupported effects fail validation. Discovery uses static YAML so it can operate before Docker starts, at the cost of incomplete support for composed files and interpolated ports. Plans and run selection remain developer-controlled. The optional planner operates on known fault identifiers and never enters the execution path.
@@ -121,3 +121,7 @@ The lab brackets each workload with dependency probes. The PostgreSQL adapter di
 The [shop scenario](crates/cli/src/lab/shop.rs) selects checkouts and controls. Its [observer](crates/cli/src/lab/shop/evidence.rs) compares receipts with SQL and provider records, accounts for cumulative totals and measures inventory changes across orders. The [core evaluator](crates/core/src/invariants.rs) only compares integer facts with declared rules. The same evaluator accepts external facts through the offline CLI. Keeping acquisition separate lets applications own their read permissions while making decisions reproducible from the same facts and policy.
 
 A single-mode verdict describes business outcomes. The paired verdict tests whether the fixture reproduced specific failures and verified their repairs. Neither contributes automatically to an application's readiness report.
+
+## Guided planning boundary
+
+The [advisor](crates/cli/src/advisor.rs) maps local candidates to bounded categories, validates the proposed indexes and passes defaults to the wizard. The [model client](crates/cli/src/suggest.rs) handles only bounded Chat Completions requests. User-level [configuration](crates/cli/src/ai_config.rs) separates the endpoint from plan files and resolves credentials only for live requests. Deterministic plan validation, local scope checks, confirmation and the existing execution engine remain authoritative.
