@@ -35,8 +35,18 @@ impl Session {
         #[cfg(windows)]
         command.creation_flags(crate::docker::CREATE_NEW_PROCESS_GROUP);
         command.arg("__private-agent").args(upstream);
+        command.env_clear();
+        // Winsock expands %SystemRoot% to load its network providers. Keep
+        // the child environment private while allowing loopback on Windows.
+        #[cfg(windows)]
+        command
+            .env(
+                "SystemRoot",
+                env::var_os("SystemRoot").ok_or("Windows SystemRoot is missing")?,
+            )
+            .env("TEMP", dir.path())
+            .env("TMP", dir.path());
         let mut child = command
-            .env_clear()
             .env("CHAOSYS_TOKEN", &token)
             .current_dir(dir.path())
             .stdin(Stdio::piped())
