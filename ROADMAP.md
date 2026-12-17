@@ -12,7 +12,8 @@
 - Separate benchmarks for static inventory and live proxy behavior. See [onboarding](docs/onboarding.md).
 - Local Linux CLI packaging and checksum verification.
 - Readiness checks, static discovery, saved reports and same-plan comparisons, with optional k6 and JUnit evidence.
-- Optional ranking of existing experiments through a configured chat completions endpoint.
+- Optional ranking of existing or newly drafted experiments through a configured chat completions endpoint.
+- Eight HTTP fault options and separate disposable database controls for row locks, blocked reads, stale prices and wrong-type cache entries.
 
 ## Next engineering milestones
 

@@ -36,6 +36,9 @@ pub fn discover(json: bool) -> Result<u8, String> {
             &service.name,
             &format!("{} · TCP {:?}{health}", service.kind, service.ports),
         );
+        for change in &service.fixture_changes {
+            ui::step("  Fixture", change);
+        }
         for edge in graph.edges.iter().filter(|e| e.from == service.name) {
             ui::step(&format!("  ↳ {}", edge.to), &edge.source);
         }
@@ -68,6 +71,14 @@ struct Options {
     assertion: Option<(String, Value)>,
     trace: bool,
     seed: Option<u32>,
+    extended: bool,
+    max_ms: Option<u64>,
+    ai: Option<AiMode>,
+}
+
+enum AiMode {
+    Preview,
+    Rank,
 }
 
 fn assertion(pointer: &str, expected: &str) -> Result<(String, Value), String> {
@@ -124,13 +135,13 @@ fn guided(routes: &[ComposeBinding], default_path: &str) -> Result<(usize, Optio
             path: (!path.is_empty()).then_some(path),
             assertion,
             trace,
-            seed: None,
+            ..Options::default()
         },
     ))
 }
 
 fn flags(mut args: &[&str]) -> Result<Options, String> {
-    const USAGE: &str = "Use compose init [APP VARIABLE] [--path /route] [--assert POINTER JSON] [--trace] [--seed N] or compose init --guided.";
+    const USAGE: &str = "Use compose init [APP VARIABLE] [--path /route] [--assert POINTER JSON] [--trace] [--seed N] [--extended] [--max-ms N] [--ai-preview | --ai] or compose init --guided.";
     let mut options = Options::default();
     while !args.is_empty() {
         args = match args {
@@ -153,13 +164,33 @@ fn flags(mut args: &[&str]) -> Result<Options, String> {
                 options.seed = Some(n);
                 rest
             }
+            ["--extended", rest @ ..] if !options.extended => {
+                options.extended = true;
+                rest
+            }
+            ["--max-ms", limit, rest @ ..] if options.max_ms.is_none() => {
+                options.max_ms = Some(
+                    limit
+                        .parse()
+                        .map_err(|_| "Expected an integer deadline in milliseconds.")?,
+                );
+                rest
+            }
+            [flag @ ("--ai" | "--ai-preview"), rest @ ..] if options.ai.is_none() => {
+                options.ai = Some(if *flag == "--ai" {
+                    AiMode::Rank
+                } else {
+                    AiMode::Preview
+                });
+                rest
+            }
             _ => return Err(USAGE.into()),
         };
     }
     Ok(options)
 }
 
-pub fn init(args: &[&str], json: bool) -> Result<u8, String> {
+pub async fn init(args: &[&str], json: bool) -> Result<u8, String> {
     let dir = Path::new(".");
     let graph = application::discover(dir)?;
     let default_path = match graph.routes.as_slice() {
@@ -198,7 +229,16 @@ pub fn init(args: &[&str], json: bool) -> Result<u8, String> {
     if !path.starts_with('/') {
         return Err("Use an absolute GET path.".into());
     }
-    let mut plan = plan::simulator();
+    if options.extended && options.assertion.is_none() {
+        return Err(
+            "Extended tests include invalid HTTP 200 bodies. Supply --assert POINTER JSON.".into(),
+        );
+    }
+    let mut plan = if options.extended {
+        plan::expanded()
+    } else {
+        plan::simulator()
+    };
     binding.seed = options.seed;
     if let Some(seed) = binding.seed {
         compose::prepare_selected(dir, port, Some((&binding.app, &binding.variable)))?
@@ -208,6 +248,7 @@ pub fn init(args: &[&str], json: bool) -> Result<u8, String> {
     plan.target = format!("http://127.0.0.1:{port}{path}");
     for e in &mut plan.experiments {
         e.during = 200;
+        e.max_ms = options.max_ms;
         e.correlate = options.trace;
         if let Some((pointer, value)) = &options.assertion {
             e.field = Some(pointer.clone());
@@ -215,6 +256,22 @@ pub fn init(args: &[&str], json: bool) -> Result<u8, String> {
         }
     }
     plan::validate(&plan)?;
+    if let Some(mode) = options.ai {
+        let preview = matches!(mode, AiMode::Preview);
+        if !preview
+            && dir
+                .join("chaosys.yaml")
+                .try_exists()
+                .map_err(|_| "Cannot inspect existing plan.")?
+        {
+            return Err("Plan already exists. No request sent.".into());
+        }
+        let result = crate::suggest::order_draft(&mut plan, &graph, preview).await?;
+        if preview {
+            println!("{result}");
+            return Ok(0);
+        }
+    }
     if !json {
         crate::workflow::list_plan(&plan);
         if interactive && !matches!(prompt("Create chaosys.yaml? [y/N]")?.as_str(), "y" | "Y") {

@@ -242,8 +242,17 @@ pub fn validate(plan: &Plan) -> Result<(), String> {
                 "experiment {number} must have a unique id of 1 to 48 ASCII letters, digits, hyphens, or underscores, starting with a letter or digit"
             ));
         }
-        if faults::find(&experiment.fault).is_none() {
+        let Some(fault) = faults::find(&experiment.fault) else {
             return Err(format!("experiment {number} has an unsupported fault"));
+        };
+        if matches!(
+            fault.effect,
+            faults::Effect::MalformedJson | faults::Effect::EmptyBody
+        ) && experiment.field.is_none()
+        {
+            return Err(format!(
+                "experiment {number} must verify a JSON field when the dependency returns an invalid body"
+            ));
         }
         if !(100..=599).contains(&experiment.baseline) || !(100..=599).contains(&experiment.during)
         {
@@ -342,13 +351,21 @@ fn discover_compose(dir: &Path) -> (Vec<String>, Option<u16>) {
 }
 
 pub fn simulator() -> Plan {
+    simulator_plan(faults::CATALOG.iter().filter(|fault| fault.default))
+}
+
+/// Draft only. Supply an application target and JSON assertions before validation.
+pub fn expanded() -> Plan {
+    simulator_plan(faults::CATALOG.iter())
+}
+
+fn simulator_plan(faults: impl Iterator<Item = &'static faults::Fault>) -> Plan {
     Plan {
         compose: None,
         version: 1,
         readiness: Default::default(),
         target: DEFAULT_TARGET.into(),
-        experiments: faults::CATALOG
-            .iter()
+        experiments: faults
             .map(|fault| Experiment {
                 steps: vec![],
                 id: fault.id.into(),
@@ -379,12 +396,18 @@ pub fn init(dir: &Path) -> Result<Vec<String>, String> {
     Ok(services)
 }
 
-pub fn create(dir: &Path, plan: &Plan) -> Result<(), String> {
+/// Check the exact serialized size before making any external requests.
+pub fn encode(plan: &Plan) -> Result<String, String> {
     validate(plan)?;
     let yaml = serde_yaml::to_string(plan).map_err(|error| error.to_string())?;
     if yaml.len() as u64 > MAX_YAML_BYTES {
         return Err("Generated plan exceeds 256 KiB.".into());
     }
+    Ok(yaml)
+}
+
+pub fn create(dir: &Path, plan: &Plan) -> Result<(), String> {
+    let yaml = encode(plan)?;
     let path = dir.join(PLAN_NAME);
     let mut file = OpenOptions::new()
         .write(true)
@@ -451,6 +474,36 @@ mod tests {
             .map(|experiment| experiment.during)
             .collect();
         assert_eq!(statuses, [429, 500, 503, 200]);
+    }
+
+    #[test]
+    fn expanded_plan_includes_the_full_catalog() {
+        let mut plan = expanded();
+        for id in ["malformed-json", "empty-body"] {
+            assert!(validate(&plan).unwrap_err().contains("JSON field"));
+            let case = plan.experiments.iter_mut().find(|e| e.id == id).unwrap();
+            case.field = Some("/price".into());
+            case.value = Some(100.into());
+        }
+        validate(&plan).unwrap();
+        let cases: Vec<_> = plan
+            .experiments
+            .iter()
+            .map(|e| (e.fault.as_str(), e.during))
+            .collect();
+        assert_eq!(
+            cases,
+            [
+                ("http-429", 429),
+                ("http-500", 500),
+                ("http-503", 503),
+                ("delay", 200),
+                ("http-502", 502),
+                ("http-504", 504),
+                ("malformed-json", 200),
+                ("empty-body", 200),
+            ]
+        );
     }
 
     #[test]

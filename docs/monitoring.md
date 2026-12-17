@@ -27,6 +27,12 @@ Both experiments recorded one correlated hit. After lease cleanup, both requests
 
 To inspect the complete evidence after running the script, copy `compose.yaml` and `chaosys.yaml` from `examples/monitoring` into a private test directory. Run `chaosys test` there and inspect the HTML report at the printed path. Substitute a service objective appropriate to your own system before adopting this as a gate.
 
+## Exercise the full HTTP catalog
+
+Run `python3 scripts/check-monitoring.py --extended` after the same build steps. This generates a fresh plan with `chaosys init --compose --extended` and applies the same JSON assertion and 600 ms budget to the route.
+
+In a local run, Grafana forwarded all five injected error codes (429, 500, 502, 503 and 504). Three other responses returned HTTP 200. One arrived after 759 ms, one contained malformed JSON and one had an empty body. The wrapper verified that Chaosys detected each violation, recorded exactly one correlated hit per experiment, cleared the fault and observed a valid response again.
+
 ## What this proves
 
 A status-only check would have missed the second violation. The test shows how one failed dependency affects a real integration. It does not establish a defect in Grafana or Prometheus. The build information route avoids private data and does not exercise dashboard rendering, expensive queries, persistence, alert delivery or high availability.

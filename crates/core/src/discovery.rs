@@ -42,8 +42,7 @@ pub struct Service {
     pub dependencies: Vec<String>,
 }
 
-// Only deserialize fields used for discovery. In particular, skip environment
-// blocks, server URLs and schema examples, even in diagnostic messages.
+// Read static metadata only. Never include raw definitions in diagnostics.
 #[derive(Deserialize)]
 pub(crate) struct Compose {
     pub services: BTreeMap<String, Definition>,
@@ -56,6 +55,10 @@ pub(crate) struct Definition {
     pub expose: Option<serde_yaml::Value>,
     pub healthcheck: Option<serde_yaml::Value>,
     pub env_file: Option<IgnoredAny>,
+    pub volumes: Option<IgnoredAny>,
+    pub build: Option<IgnoredAny>,
+    pub command: Option<IgnoredAny>,
+    pub network_mode: Option<IgnoredAny>,
     image: Option<String>,
     pub environment: Option<serde_yaml::Value>,
     depends_on: Option<Dependencies>,
@@ -158,6 +161,7 @@ fn kind(image: Option<&str>) -> &'static str {
     match basename.split([':', '@']).next().unwrap_or_default() {
         "postgres" | "postgresql" => "postgres",
         "redis" | "redis-stack" | "redis-stack-server" => "redis",
+        "valkey" => "valkey",
         "mysql" => "mysql",
         "mongo" | "mongodb" => "mongodb",
         "kafka" | "cp-kafka" => "kafka",
@@ -241,7 +245,7 @@ impl Inventory {
                         Some((host, scheme))
                     })
                     .or_else(|| {
-                        if key.ends_with("_HOST") {
+                        if key.ends_with("_HOST") || key.ends_with("_DBHOST") {
                             Some((value.as_str(), "host"))
                         } else {
                             None

@@ -1,4 +1,8 @@
-use chaosys_core::{faults, plan::Plan};
+use chaosys_core::{
+    application::Application,
+    faults,
+    plan::{self, Plan},
+};
 use reqwest::{Client, Url, redirect::Policy};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,6 +49,48 @@ pub async fn suggest(plan: &Plan) -> Result<Value, String> {
         return Ok(json!({ "suggested_experiment_ids": [] }));
     }
 
+    let ranked = request_ranking(url, key, request_body(&model, &faults), &faults).await?;
+    Ok(json!({ "suggested_experiment_ids": experiment_ids(plan, &ranked) }))
+}
+
+/// Preview the exact outbound body offline, or reorder a locally generated draft.
+pub async fn order_draft(
+    plan: &mut Plan,
+    graph: &Application,
+    preview: bool,
+) -> Result<Value, String> {
+    plan::encode(plan)?;
+    let faults = supported_fault_ids(plan)?;
+    let request = draft_request(&setting("CHAOSYS_AI_MODEL")?, &faults, plan, graph);
+    if preview {
+        return Ok(request);
+    }
+    let url = parse_url(&setting("CHAOSYS_AI_URL")?)?;
+    let ranked = request_ranking(url, setting("CHAOSYS_AI_KEY")?, request, &faults).await?;
+    apply_order(plan, &ranked)?;
+    Ok(json!({ "ranked_fault_ids": ranked }))
+}
+
+fn apply_order(plan: &mut Plan, ranked: &[String]) -> Result<(), String> {
+    let mut draft = plan.clone();
+    // Stable sort keeps ties and all unranked experiments in their original order.
+    draft.experiments.sort_by_key(|experiment| {
+        ranked
+            .iter()
+            .position(|fault| *fault == experiment.fault)
+            .unwrap_or(ranked.len())
+    });
+    plan::validate(&draft)?;
+    *plan = draft;
+    Ok(())
+}
+
+async fn request_ranking(
+    url: Url,
+    key: String,
+    request: Value,
+    faults: &[&str],
+) -> Result<Vec<String>, String> {
     let client = Client::builder()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(15))
@@ -53,7 +99,7 @@ pub async fn suggest(plan: &Plan) -> Result<Value, String> {
     let mut response = client
         .post(url)
         .bearer_auth(key)
-        .json(&request_body(&model, &faults))
+        .json(&request)
         .send()
         .await
         .map_err(|_| "AI planner request failed".to_string())?;
@@ -77,8 +123,7 @@ pub async fn suggest(plan: &Plan) -> Result<Value, String> {
     let [choice] = completion.choices.as_slice() else {
         return Err("AI planner must return exactly one choice".into());
     };
-    let ranked = parse_ranking(&choice.message.content, &faults)?;
-    Ok(json!({ "suggested_experiment_ids": experiment_ids(plan, &ranked) }))
+    parse_ranking(&choice.message.content, faults)
 }
 
 fn experiment_ids<'a>(plan: &'a Plan, ranked: &[String]) -> Vec<&'a str> {
@@ -116,16 +161,39 @@ fn parse_url(value: &str) -> Result<Url, String> {
 }
 
 fn request_body(model: &str, faults: &[&str]) -> Value {
+    chat_body(
+        model,
+        "Rank the supplied fault IDs for a generic resilience exercise.",
+        json!({ "fault_ids": faults }),
+    )
+}
+
+fn draft_request(model: &str, faults: &[&str], plan: &Plan, graph: &Application) -> Value {
+    chat_body(
+        model,
+        "Prioritize the supplied fault IDs for an HTTP resilience test using the static application counts and verification flags.",
+        json!({
+            "fault_ids": faults,
+            "service_count": graph.services.len(),
+            "edge_count": graph.edges.len(),
+            "static_route_count": graph.routes.iter().filter(|route| !route.contains(['{', '}'])).count(),
+            "has_assertion": plan.experiments.iter().any(|e| e.field.is_some()),
+            "trace": plan.experiments.iter().any(|e| e.correlate)
+        }),
+    )
+}
+
+fn chat_body(model: &str, instruction: &str, context: Value) -> Value {
     json!({
         "model": model,
         "messages": [
             {
                 "role": "system",
-                "content": "Rank the supplied fault IDs for a generic resilience exercise. Return only a JSON object with one key, ranked_fault_ids, containing an ordered subset of the supplied IDs. Use each ID at most once."
+                "content": format!("{instruction} Return only a JSON object with one key, ranked_fault_ids, containing an ordered subset of the supplied IDs. Use each ID at most once.")
             },
             {
                 "role": "user",
-                "content": json!({ "fault_ids": faults }).to_string()
+                "content": context.to_string()
             }
         ]
     })
@@ -224,6 +292,63 @@ mod tests {
                 "content": r#"{"fault_ids":["http-429"]}"#
             })
         );
+    }
+
+    #[test]
+    fn draft_context_exposes_only_catalog_ids_counts_and_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("compose.yaml"),
+            "services: {private-app: {depends_on: [private-db]}, private-db: {}}",
+        )
+        .unwrap();
+        let mut graph = chaosys_core::application::discover(dir.path()).unwrap();
+        graph.routes = vec!["/private".into(), "/private/{id}".into()];
+        let mut plan = plan::simulator();
+        plan.experiments.truncate(1);
+        let experiment = &mut plan.experiments[0];
+        experiment.id = "private-id".into();
+        experiment.path = Some("/private".into());
+        experiment.correlate = true;
+        experiment.field = Some("/private-field".into());
+        experiment.value = Some(json!("private-value"));
+        let faults = supported_fault_ids(&plan).unwrap();
+        let body = draft_request("deployment", &faults, &plan, &graph);
+        assert!(!body.to_string().contains("private"));
+        let content = body["messages"][1]["content"].as_str().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(content).unwrap(),
+            json!({
+                "fault_ids": [faults::CATALOG[0].id],
+                "service_count": 2, "edge_count": 1, "static_route_count": 1,
+                "has_assertion": true, "trace": true
+            })
+        );
+    }
+
+    #[test]
+    fn draft_order_keeps_all_experiments_and_stable_ties() {
+        let mut plan = plan::simulator();
+        plan.experiments.truncate(3);
+        let mut repeated = plan.experiments[1].clone();
+        repeated.id = "another".into();
+        plan.experiments.push(repeated);
+        let original = plan.experiments.clone();
+        apply_order(&mut plan, &[original[1].fault.clone()]).unwrap();
+        let expected = [1, 3, 0, 2].map(|i| &original[i]);
+        assert_eq!(json!(plan.experiments), json!(expected));
+        apply_order(&mut plan, &[]).unwrap();
+        assert_eq!(json!(plan.experiments), json!(expected));
+    }
+
+    #[test]
+    fn invalid_draft_is_never_replaced() {
+        let mut plan = plan::simulator();
+        plan.version = 0;
+        let original = json!(plan);
+        let ranked = [plan.experiments[1].fault.clone()];
+        assert!(apply_order(&mut plan, &ranked).is_err());
+        assert_eq!(json!(plan), original);
     }
 
     #[test]

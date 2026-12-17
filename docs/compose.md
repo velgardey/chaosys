@@ -1,6 +1,6 @@
 # Test a Compose application with a real HTTP dependency
 
-Chaosys can run a disposable copy of a supported project of 2–12 services. It reaches the application over its own loopback and changes one dependency base URL inside the copy. The real upstream serves baseline and recovery requests. During a fault the proxy returns 429, 500 or 503, or delays forwarding by 750 ms.
+Chaosys can run a disposable copy of a supported project of 2–12 services. It reaches the application over its own loopback and changes one dependency base URL inside the copy. The real upstream serves baseline and recovery requests. Default faults return 429, 500 or 503, or delay forwarding by 750 ms. The [extended checks](onboarding.md#check-invalid-responses-and-deadlines) add 502, 504, malformed JSON and empty bodies.
 
 ## Try the example
 
@@ -53,8 +53,8 @@ The [onboarding guide](onboarding.md) walks through a three-service project. For
 
 | Supported | Details |
 | --- | --- |
-| Compose input | One regular file of at most 256 KiB called compose.yaml, compose.yml, docker-compose.yaml or docker-compose.yml. Only the top-level services map is accepted. |
-| Services | 2–12 lowercase DNS labels with literal local images. Short depends_on lists and internal HTTP links must form a connected graph without cycles. |
+| Compose input | One regular file of at most 256 KiB called compose.yaml, compose.yml, docker-compose.yaml or docker-compose.yml. The services map can be accompanied by a static project name and numeric Compose version. Neither is forwarded. |
+| Services | 2–12 lowercase DNS labels with literal local images. Internal HTTP links and depends_on entries must form a connected graph without cycles. Lists and mappings with service_started or service_healthy are supported. A healthy condition requires an image-defined probe. An explicit restart: "no" is accepted. |
 | Routing | Select a literal uppercase `*_URL` such as `http://pricing:48081`. The service must accept unauthenticated HTTP GET and listen on the container network. The application must tolerate its dependency being unavailable until the worker starts. |
 | Ports | Static expose or ports declarations. Only the container TCP port is used. App ports 47111 and 47112 are reserved. No host ports are published. |
 | Environment | Static string or numeric map values or literal KEY=value list entries. No variable expansion or .env loading. Use only non-sensitive fixture values. |

@@ -14,6 +14,8 @@ chaosys test
 chaosys report
 ```
 
+Use [extended checks](docs/onboarding.md#check-invalid-responses-and-deadlines) for gateway failures, invalid response bodies and explicit latency limits. Reports list HTTP faults outside the selected plan. Optional [AI ordering](docs/onboarding.md#preview-optional-ai-ordering) preserves all checks and leaves execution under developer control.
+
 Review every generated path before starting Docker. Use `chaosys run` to explore an app without trace forwarding. For a readiness decision, `chaosys test` requires both per-request traces and a business assertion. See the [onboarding guide](docs/onboarding.md) for noninteractive setup and CI.
 
 Try `./storefront-demo.sh` on Linux with Rust 1.91.1, Docker Compose v2, BuildKit and Python 3. It checks stock while disrupting pricing, catches a missing price behind HTTP 200, and verifies the repair in a fresh project.

@@ -44,7 +44,7 @@ async fn main() -> ExitCode {
         ["verify", "incidents"] => return incidents::verify(json),
         ["demo", "payments"] => return payments::demo(json).await,
         ["compose", "init", rest @ ..] | ["init", "--compose", rest @ ..] => {
-            onboarding::init(rest, json)
+            onboarding::init(rest, json).await
         }
         ["discover"] => onboarding::discover(json),
         ["compose", action] => compose::dispatch(action, json).await,

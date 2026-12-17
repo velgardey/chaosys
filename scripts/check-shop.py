@@ -1,8 +1,11 @@
-"""Exercise both real database controls and the synthetic checkout end to end."""
+"""Exercise real database controls and the synthetic checkout end to end."""
 import json
 import os
 from pathlib import Path
 import subprocess
+
+if not __debug__:
+    raise SystemExit("Shop verification requires Python assertions. Disable optimization.")
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
@@ -62,6 +65,11 @@ assert resources() == before
 controls = json.loads(output(CLI, "demo", "dependencies", "--json"))
 assert controls["scope"] == "dependency-controls" and controls["cleaned"]
 assert controls["verdict"] == "PASS"
-check_controls(controls["results"])
+assert controls["phases"] == ["baseline", "fault", "recovery"]
+check_controls(controls["results"][:2])
+assert controls["results"][2:] == [
+    {"fault": "postgres-table-lock", "metric": "inventory read blocked", "observed": [0, 1, 0]},
+    {"fault": "redis-wrong-type", "metric": "book price GET WRONGTYPE", "observed": [0, 1, 0]},
+]
 assert resources() == before
 print("Verified dependency controls, checkout defects, repairs and project removal.")

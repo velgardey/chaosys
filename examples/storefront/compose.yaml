@@ -1,6 +1,11 @@
+name: storefront-demo
 services:
   storefront:
     image: chaosys-storefront:local
+    restart: "no"
+    depends_on:
+      stock: {condition: service_healthy}
+      pricing: {condition: service_started}
     expose: [48080]
     environment:
       PRICING_URL: http://pricing:48081

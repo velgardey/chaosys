@@ -31,7 +31,7 @@ The control endpoint uses a shared bearer token over loopback gRPC. The token au
 
 Reserve `.chaosys-agent.json` and its pending file in the external agent working directory. Restart clears both files. Use a private writable directory. The CLI replaces `.chaosys-last.json` on each completed run. Protect identifiers, targets, plans and captured logs as project metadata. Do not store credentials in plans.
 
-Only `suggest` sends data to the configured model service. Configure an HTTPS endpoint you trust with a dedicated credential. The optional ranking request includes the model identifier, generic instructions and known fault IDs. Never commit environment secrets.
+Only live `suggest` and explicit Compose initialization with `--ai` send data to the configured model service. The draft ranking request additionally includes service, edge and static route counts and two booleans for assertions and tracing. No paths, service names, response values or credentials from the application are included. Use `--ai-preview` to inspect that request offline. Configure an HTTPS endpoint you trust with a dedicated credential. The optional ranking request includes the model identifier, generic instructions and known fault IDs. Never commit environment secrets.
 
 ## Readiness reports and imported evidence
 
@@ -55,6 +55,6 @@ On ordinary failure, Ctrl+C or SIGTERM, the host attempts project-scoped teardow
 
 The shop script builds trusted local sources and may download dependencies. It uses the local Docker socket. The generated database lab uses an internal network without published ports. PostgreSQL trusts connections from the fixture network and Redis has no password. The database containers use their image defaults for startup permissions. Never attach other services or load sensitive data. The CLI accepts no database URL, user SQL or executable policy hooks.
 
-A PostgreSQL session holds the lock for roughly 15 seconds and Redis expires the stale entry after 15 seconds even if the CLI disappears. Expiry does not remove the project or reverse application writes. Follow the project-specific cleanup instructions above after a hard interruption.
+A PostgreSQL session holds the lock for roughly 15 seconds and Redis expires the stale or wrong-type entry after 15 seconds even if the CLI disappears. Expiry does not remove the project or reverse application writes. Follow the project-specific cleanup instructions above after a hard interruption.
 
 Offline invariant reports include rule names, field names and observed values. Use synthetic or sanitized facts from a trusted source. A policy PASS cannot authenticate a report or its producer.

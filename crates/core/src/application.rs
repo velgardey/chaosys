@@ -28,6 +28,8 @@ pub struct Service {
     pub ports: Vec<u16>,
     /// An enabled healthcheck is declared in this file.
     pub healthcheck: bool,
+    /// Common fixture preparation steps. The strict importer is authoritative.
+    pub fixture_changes: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,7 +83,17 @@ pub(crate) fn connection_name(name: &str) -> bool {
         && name.starts_with(|c: char| c.is_ascii_uppercase())
         && matches!(
             name.rsplit('_').next(),
-            Some("HOST" | "URL" | "URI" | "DSN" | "ENDPOINT" | "ADDR" | "ADDRESS")
+            Some(
+                "DBHOST"
+                    | "REDIS"
+                    | "HOST"
+                    | "URL"
+                    | "URI"
+                    | "DSN"
+                    | "ENDPOINT"
+                    | "ADDR"
+                    | "ADDRESS"
+            )
         )
         && ![
             "PASS",
@@ -132,20 +144,44 @@ pub fn discover(dir: &Path) -> Result<Application, String> {
                         .and_then(Value::as_str)
                         != Some("NONE")
             });
-            details.insert(name.clone(), (ports.into_iter().collect(), healthcheck));
+            let mut changes = Vec::new();
+            if service.build.is_some() {
+                changes.push("Build a trusted image separately and set image.");
+            }
+            if service.env_file.is_some() {
+                changes.push("Replace env_file with literal synthetic settings.");
+            }
+            if service.volumes.is_some() {
+                changes.push("Remove mounts and seed disposable data.");
+            }
+            if service.command.is_some() {
+                changes.push("Use an image with a reviewed default command.");
+            }
+            if service.network_mode.is_some() {
+                changes.push("Omit network_mode and use the isolated network.");
+            }
+            if service.healthcheck.is_some() {
+                changes.push("Define health checks in the image instead of Compose.");
+            }
+            details.insert(
+                name.clone(),
+                (ports.into_iter().collect(), healthcheck, changes),
+            );
         }
     })?;
     let mut services = Vec::new();
     let mut edges = BTreeSet::new();
     let names: BTreeSet<_> = inventory.services.iter().map(|s| s.name.as_str()).collect();
     for service in &inventory.services {
-        let (ports, healthcheck) = details.remove(&service.name).unwrap_or_default();
+        let (ports, healthcheck, fixture_changes) =
+            details.remove(&service.name).unwrap_or_default();
         services.push(Service {
             name: service.name.clone(),
             kind: service.kind.clone(),
             dependencies: service.dependencies.clone(),
             ports,
             healthcheck,
+            fixture_changes,
         });
         for dep in &service.dependencies {
             if names.contains(dep.as_str()) {

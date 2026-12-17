@@ -120,6 +120,33 @@ pub fn finish(
     }
     let id = uuid::Uuid::new_v4().to_string();
     let mut warnings = inventory.warnings;
+    // A passing plan covers only the requested faults. These are review hints,
+    // independent of mandatory policy requirements and observed failures.
+    let omitted: Vec<_> = chaosys_core::faults::CATALOG
+        .iter()
+        .filter(|fault| !plan.experiments.iter().any(|e| e.fault == fault.id))
+        .map(|fault| fault.id)
+        .collect();
+    if !omitted.is_empty() {
+        warnings.push(format!(
+            "HTTP faults outside this plan: {}",
+            omitted.join(", ")
+        ));
+    }
+    if plan
+        .experiments
+        .iter()
+        .any(|e| e.fault == "delay" && e.max_ms.is_none())
+    {
+        warnings.push("A delay experiment has no max_ms response deadline.".into());
+    }
+    if inventory
+        .services
+        .iter()
+        .any(|s| matches!(s.kind.as_str(), "postgres" | "redis" | "valkey"))
+    {
+        warnings.push("HTTP tests do not verify database or cache fault handling.".into());
+    }
     if imports.is_empty() {
         warnings.push("No external suites verified".to_owned());
     }

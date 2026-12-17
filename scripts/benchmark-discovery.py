@@ -114,6 +114,8 @@ def measure(case, binary):
         "candidates": len(report["candidates"]),
         "ports": {s["name"]: s["ports"] for s in report["services"] if s["ports"]},
         "healthchecks": sorted(s["name"] for s in report["services"] if s["healthcheck"]),
+        "fixture_changes": {s["name"]: s["fixture_changes"] for s in report["services"]
+                            if s["fixture_changes"]},
         "warnings": report["warnings"],
     }
 

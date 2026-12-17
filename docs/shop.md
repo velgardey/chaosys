@@ -21,7 +21,7 @@ target/debug/chaosys demo shop fixed --json   # expected exit 0
 target/debug/chaosys demo dependencies --json
 ```
 
-The paired command passes when the expected defects appear and the corrected run passes. Use a single mode for its business verdict. Exit 2 indicates an execution, evidence or cleanup error. The dependency command probes the lock and stale value before, during and after injection without running checkouts. Direct CLI commands require the local images prepared by the script.
+The paired command passes when the expected defects appear and the corrected run passes. Use a single mode for its business verdict. Exit 2 indicates an execution, evidence or cleanup error. The dependency command probes four conditions without running checkouts. A PostgreSQL row lock blocks updates, while an ACCESS EXCLUSIVE table lock blocks an ordinary read. Redis serves either an incorrect cached price or a list where the client expects a string. The latter must produce a real WRONGTYPE reply. Each control checks the baseline, activation and recovery. Both database sessions and temporary Redis values have independent expiry. These controls run only inside the disposable lab. They do not test how your application handles those errors. Direct CLI commands require the local images prepared by the script.
 
 ## Verify your own observations offline
 

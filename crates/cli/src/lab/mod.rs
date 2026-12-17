@@ -8,6 +8,7 @@ use crate::{
     docker::{Project, Signals, check, invoke},
     ui,
 };
+use postgres::Lock;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{process::Stdio, time::Duration};
@@ -124,6 +125,8 @@ impl Lab {
 enum Fault {
     PostgresRowLock,
     RedisStalePrice,
+    PostgresTableLock,
+    RedisWrongType,
 }
 
 #[derive(Serialize)]
@@ -134,18 +137,27 @@ struct Evidence {
 }
 
 impl Fault {
-    const ALL: [Self; 2] = [Self::PostgresRowLock, Self::RedisStalePrice];
+    const ALL: [Self; 4] = [
+        Self::PostgresRowLock,
+        Self::RedisStalePrice,
+        Self::PostgresTableLock,
+        Self::RedisWrongType,
+    ];
 
     fn contract(self) -> (&'static str, i64, i64) {
         match self {
             Self::PostgresRowLock => ("inventory row blocked", 0, 1),
             Self::RedisStalePrice => ("book price in cents", 10000, 7500),
+            Self::PostgresTableLock => ("inventory read blocked", 0, 1),
+            Self::RedisWrongType => ("book price GET WRONGTYPE", 0, 1),
         }
     }
     async fn observe(self, lab: &mut Lab) -> Result<i64, String> {
         match self {
-            Self::PostgresRowLock => Ok(i64::from(postgres::blocked(lab).await?)),
+            Self::PostgresRowLock => Ok(i64::from(Lock::Row.blocked(lab).await?)),
             Self::RedisStalePrice => redis::price(lab).await,
+            Self::PostgresTableLock => Ok(i64::from(Lock::Table.blocked(lab).await?)),
+            Self::RedisWrongType => redis::wrong_type(lab).await,
         }
     }
 
@@ -163,8 +175,10 @@ impl Fault {
         }
         let active = async {
             match self {
-                Self::PostgresRowLock => postgres::activate(lab).await?,
+                Self::PostgresRowLock => Lock::Row.activate(lab).await?,
                 Self::RedisStalePrice => redis::activate(lab).await?,
+                Self::PostgresTableLock => Lock::Table.activate(lab).await?,
+                Self::RedisWrongType => redis::activate_wrong_type(lab).await?,
             }
             let during = self.observe(lab).await?;
             if during != affected {
@@ -178,8 +192,10 @@ impl Fault {
         }
         .await;
         match self {
-            Self::PostgresRowLock => postgres::clear(lab).await?,
+            Self::PostgresRowLock => Lock::Row.clear(lab).await?,
             Self::RedisStalePrice => redis::clear(lab).await?,
+            Self::PostgresTableLock => Lock::Table.clear(lab).await?,
+            Self::RedisWrongType => redis::clear_wrong_type(lab).await?,
         }
         let after = self.observe(lab).await?;
         if after != healthy {

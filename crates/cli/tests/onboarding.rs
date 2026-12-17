@@ -161,3 +161,90 @@ fn discovery_and_plan_generation_keep_private_metadata_out() {
     );
     assert!(!dir.join("chaosys.yaml").exists());
 }
+
+#[test]
+fn draft_preview_reveals_only_summary_and_never_creates_a_plan() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(dir.join("compose.yaml"), STACK).unwrap();
+    let args = [
+        "init",
+        "--compose",
+        "api",
+        "PRICE_URL",
+        "--extended",
+        "--trace",
+        "--assert",
+        "/cost",
+        "7999",
+        "--max-ms",
+        "600",
+    ];
+    let output = Command::new(env!("CARGO_BIN_EXE_chaosys"))
+        .current_dir(dir)
+        .env_clear()
+        .env("CHAOSYS_AI_MODEL", "luna")
+        .args(args)
+        .args(["--ai-preview", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let request: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let context: Value =
+        serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(context["service_count"], 3);
+    assert_eq!(context["fault_ids"].as_array().unwrap().len(), 8);
+    for secret in ["PRICE_URL", "/cost", "7999", "hidden", "stock"] {
+        assert!(!request.to_string().contains(secret));
+    }
+    for bad in ["--ai", "--extended", "--ai-preview-bad"] {
+        let mut invalid = args.to_vec();
+        invalid.push(bad);
+        cli(dir, &invalid, 2);
+    }
+    assert!(!dir.join("chaosys.yaml").exists());
+    let plan = cli(dir, &args, 0);
+    let tests = plan["plan"]["experiments"].as_array().unwrap();
+    assert_eq!(tests.len(), 8);
+    assert!(
+        tests
+            .iter()
+            .all(|e| e["max_ms"] == 600 && e["value"] == 7999)
+    );
+}
+
+#[test]
+fn deployment_hints_do_not_copy_secrets_or_authorize_launch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    fs::write(
+        dir.join("compose.yaml"),
+        r#"
+services:
+  app:
+    build: ./hidden
+    volumes: [hidden:/data]
+    env_file: hidden
+    environment:
+      APP_REDIS: redis://hidden@cache:6379
+      APP_DBHOST: db
+  db:
+    image: postgres:17
+  cache:
+    image: valkey/valkey:9
+"#,
+    )
+    .unwrap();
+    let graph = cli(dir, &["discover"], 0);
+    assert_eq!(graph["candidates"], serde_json::json!([]));
+    assert_eq!(graph["services"][1]["kind"], "valkey");
+    assert_eq!(graph["edges"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        graph["services"][0]["fixture_changes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert!(!graph.to_string().contains("hidden"));
+}

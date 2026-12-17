@@ -1,5 +1,5 @@
 //! Import the static subset of Compose used by isolated labs.
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,6 +28,10 @@ pub struct Prepared {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
+    #[serde(default, rename = "name", deserialize_with = "project_name")]
+    _name: (),
+    #[serde(default, rename = "version", deserialize_with = "compose_version")]
+    _version: (),
     services: BTreeMap<String, Service>,
 }
 
@@ -38,11 +42,96 @@ struct Service {
     #[serde(default)]
     environment: Option<Environment>,
     #[serde(default)]
-    depends_on: Vec<String>,
+    depends_on: Dependencies,
+    #[serde(default, rename = "restart", deserialize_with = "no_restart")]
+    _restart: (),
     #[serde(default)]
     expose: Vec<serde_yaml::Value>,
     #[serde(default)]
     ports: Vec<Port>,
+}
+
+// Validate metadata on input only. Docker always gets a fresh project name.
+fn project_name<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    let name = String::deserialize(input)?;
+    let mut bytes = name.bytes();
+    let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    if bytes.next().is_some_and(valid) && bytes.all(|b| valid(b) || matches!(b, b'_' | b'-')) {
+        Ok(())
+    } else {
+        Err(serde::de::Error::custom("invalid Compose project name"))
+    }
+}
+
+fn compose_version<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    let value = serde_yaml::Value::deserialize(input)?;
+    let version = match value {
+        serde_yaml::Value::String(s) => s,
+        serde_yaml::Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    };
+    if version
+        .split('.')
+        .all(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+    {
+        Ok(())
+    } else {
+        Err(serde::de::Error::custom("invalid Compose version"))
+    }
+}
+
+fn no_restart<'de, D: serde::Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    match serde_yaml::Value::deserialize(input)? {
+        serde_yaml::Value::String(s) if s == "no" => Ok(()),
+        _ => Err(serde::de::Error::custom("unsupported restart policy")),
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Dependencies {
+    Short(Vec<String>),
+    Long(BTreeMap<String, Dependency>),
+}
+
+impl Default for Dependencies {
+    fn default() -> Self {
+        Self::Short(Vec::new())
+    }
+}
+
+impl Dependencies {
+    fn names(&self) -> Box<dyn Iterator<Item = &String> + '_> {
+        match self {
+            Self::Short(names) => Box::new(names.iter()),
+            Self::Long(map) => Box::new(map.keys()),
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Dependency {
+    condition: Condition,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", try_from = "String")]
+enum Condition {
+    ServiceStarted,
+    ServiceHealthy,
+}
+
+impl TryFrom<String> for Condition {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "service_started" => Ok(Self::ServiceStarted),
+            "service_healthy" => Ok(Self::ServiceHealthy),
+            _ => Err("unsupported dependency condition"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -273,7 +362,7 @@ fn validate_graph(services: &BTreeMap<String, Service>) -> Result<(), String> {
             .find(|name| {
                 services[*name]
                     .depends_on
-                    .iter()
+                    .names()
                     .all(|dep| !remaining.contains(dep))
             })
             .ok_or("Compose dependencies must not contain cycles.")?;
@@ -284,7 +373,7 @@ fn validate_graph(services: &BTreeMap<String, Service>) -> Result<(), String> {
     loop {
         let before = connected.len();
         for (name, service) in services {
-            for dep in &service.depends_on {
+            for dep in service.depends_on.names() {
                 if connected.contains(name) || connected.contains(dep) {
                     connected.extend([name, dep]);
                 }
@@ -346,7 +435,7 @@ fn read_graph(dir: &Path) -> Result<Graph, String> {
         return Err("The local Compose file exceeds 256 KiB.".into());
     }
     // Parse into a YAML value first, so duplicate mapping keys are errors.
-    let Document { mut services } = serde_yaml::from_slice::<serde_yaml::Value>(&contents)
+    let Document { mut services, .. } = serde_yaml::from_slice::<serde_yaml::Value>(&contents)
         .and_then(serde_yaml::from_value)
         .map_err(|_| "Compose uses unsupported or invalid configuration for the isolated lab.")?;
     if !(2..=12).contains(&services.len()) || services.keys().any(|name| !valid_service_name(name))
@@ -360,7 +449,7 @@ fn read_graph(dir: &Path) -> Result<Graph, String> {
     let mut routes = Vec::new();
     for (name, service) in &mut services {
         let mut dependencies = BTreeSet::new();
-        for dep in &service.depends_on {
+        for dep in service.depends_on.names() {
             if !names.contains(dep) || !dependencies.insert(dep.clone()) {
                 return Err("Compose depends_on must list unique, declared services.".into());
             }
@@ -401,7 +490,16 @@ fn read_graph(dir: &Path) -> Result<Graph, String> {
                 });
             }
         }
-        service.depends_on = dependencies.into_iter().collect();
+        match &mut service.depends_on {
+            Dependencies::Short(list) => *list = dependencies.into_iter().collect(),
+            Dependencies::Long(map) => {
+                for dep in dependencies {
+                    map.entry(dep).or_insert(Dependency {
+                        condition: Condition::ServiceStarted,
+                    });
+                }
+            }
+        }
         environments.insert(name.clone(), environment);
     }
     validate_graph(&services)?;
@@ -529,7 +627,7 @@ pub fn prepare_selected(
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"],
         });
-        if !service.depends_on.is_empty() {
+        if service.depends_on.names().next().is_some() {
             definition["depends_on"] = json!(service.depends_on);
         }
         isolated.insert(name, definition);
@@ -643,6 +741,75 @@ services:
         assert_eq!(services["frontend"]["depends_on"], json!(["catalog"]));
         assert!(services["cache"].get("ports").is_none());
         assert_eq!(services["cache"]["cap_drop"], json!(["ALL"]));
+    }
+
+    #[test]
+    fn preserves_conditions_and_discards_project_metadata() {
+        let yaml = LAB.replace(
+            "    environment:",
+            "    restart: 'no'
+    depends_on:
+      pricing: {condition: service_healthy}
+      db: {condition: service_started}
+    environment:
+      CACHE_URL: http://cache:6379",
+        );
+        for version in ["'3.8'", "3.9"] {
+            let fixture = Fixture::new(&format!(
+                "name: example_1-lab
+version: {version}
+{yaml}
+  db: {{image: db:local}}
+  cache: {{image: cache:local}}"
+            ));
+            let doc = prepare_selected(&fixture.0, 48080, Some(("catalog", "PRICING_URL")))
+                .unwrap()
+                .document;
+            assert!(doc.get("name").is_none() && doc.get("version").is_none());
+            let app = &doc["services"]["catalog"];
+            assert!(app.get("restart").is_none());
+            assert_eq!(
+                app["depends_on"],
+                json!({
+                    "pricing": {"condition": "service_healthy"},
+                    "db": {"condition": "service_started"},
+                    "cache": {"condition": "service_started"}
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_dynamic_metadata_and_unsupported_startup_options() {
+        for field in [
+            "name: ${PROJECT}",
+            "version: ${VERSION}",
+            "name: null",
+            "version: [3]",
+            "name: lab\nname: other",
+        ] {
+            let fixture = Fixture::new(&format!("{field}{LAB}"));
+            assert!(candidates(&fixture.0).is_err(), "{field}");
+        }
+        for field in [
+            "restart: always",
+            "restart: null",
+            "restart: {no: null}",
+            "restart: !no null",
+            "depends_on: {pricing: {condition: {service_started: null}}}",
+            "healthcheck: {test: [CMD, echo]}",
+            "depends_on: {missing: {condition: service_started}}",
+            "depends_on: {pricing: {condition: service_completed_successfully}}",
+            "depends_on: {pricing: {condition: service_started, required: false}}",
+            "depends_on: {pricing: {condition: service_started, restart: true}}",
+            "depends_on: {pricing: {condition: service_started}, pricing: {condition: service_healthy}}",
+        ] {
+            let fixture = Fixture::new(&LAB.replace(
+                "    environment:",
+                &format!("    {field}\n    environment:"),
+            ));
+            assert!(candidates(&fixture.0).is_err(), "{field}");
+        }
     }
 
     #[test]

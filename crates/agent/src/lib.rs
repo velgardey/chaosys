@@ -256,17 +256,29 @@ impl Control for Service {
 async fn dependency(
     State(service): State<Service>,
     headers: HeaderMap,
-) -> (StatusCode, &'static str) {
-    match request_fault(&service, &headers).await {
-        Some(Effect::Respond(status)) => (
-            StatusCode::from_u16(status).expect("catalog HTTP status"),
-            "simulated dependency fault",
+) -> axum::response::Response {
+    fault_response(request_fault(&service, &headers).await)
+        .await
+        .unwrap_or_else(|| "healthy".into_response())
+}
+
+async fn fault_response(fault: Option<Effect>) -> Option<axum::response::Response> {
+    match fault? {
+        Effect::Respond(status) => Some(
+            (
+                StatusCode::from_u16(status).expect("catalog HTTP status"),
+                "simulated dependency fault",
+            )
+                .into_response(),
         ),
-        Some(Effect::DelayMs(ms)) => {
-            tokio::time::sleep(Duration::from_millis(ms)).await;
-            (StatusCode::OK, "healthy")
+        Effect::MalformedJson => {
+            Some(([(header::CONTENT_TYPE, "application/json")], r#"{"value":"#).into_response())
         }
-        None => (StatusCode::OK, "healthy"),
+        Effect::EmptyBody => Some(StatusCode::OK.into_response()),
+        Effect::DelayMs(ms) => {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            None
+        }
     }
 }
 
@@ -389,16 +401,8 @@ async fn passthrough(
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
     let fault = request_fault(&service, &headers).await;
-    match fault {
-        Some(Effect::Respond(status)) => {
-            return (
-                StatusCode::from_u16(status).expect("catalog HTTP status"),
-                "simulated dependency fault",
-            )
-                .into_response()
-        }
-        Some(Effect::DelayMs(ms)) => tokio::time::sleep(Duration::from_millis(ms)).await,
-        None => (),
+    if let Some(response) = fault_response(fault).await {
+        return response;
     }
     let response = upstream
         .forward(uri)

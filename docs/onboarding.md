@@ -59,3 +59,33 @@ The saved Compose binding selects the isolated runtime for `plan`, `doctor`, `ru
 ## Reproduce the demonstration
 
 Run `./storefront-demo.sh` from the Chaosys checkout with Python 3. It builds the worker and fixtures, checks the product price with fallback disabled and enabled, compares the reports and checks that removing a step invalidates a saved PASS. Temporary files and reports are discarded. Docker retains the images.
+
+## Check invalid responses and deadlines
+
+Run from a directory with a reviewed test Compose file and no existing plan. Replace the example caller, variable, route, price and deadline with your own contract.
+
+```sh
+chaosys init --compose storefront PRICING_URL --path /product \
+  --extended --assert /price_cents 10000 --trace --max-ms 600
+chaosys plan
+chaosys test --json
+```
+
+The four default experiments remain available without `--extended`. The expanded set also exercises these cases.
+
+| Fault | What the caller receives | Question to verify |
+| --- | --- | --- |
+| `http-502` | Bad Gateway | Can a failed upstream be handled safely? |
+| `http-504` | Gateway Timeout | Does the caller handle a timeout response? |
+| `malformed-json` | HTTP 200 and truncated JSON | Does a parser failure lose the expected value? |
+| `empty-body` | HTTP 200 without a body | Does missing data become an incorrect success? |
+
+A 504 is an immediate HTTP response. The delay experiment separately adds 750 ms before forwarding. Neither simulates a dropped TCP connection. The two invalid-body cases require JSON assertions even in manually edited plans. The CLI checks the application's final response. Only use `--trace` when the application forwards the trace header.
+
+`--max-ms` accepts 1–2000 and sets a per-GET deadline on every generated experiment. Review that limit against your actual service objective. Reports warn about omitted HTTP faults and missing delay budgets. Use `readiness.required_faults` to make specific omissions block a release. An HTTP pass does not certify database recovery.
+
+## Preview optional AI ordering
+
+For a GPT-6 Luna deployment with a compatible HTTPS Chat Completions endpoint, set `CHAOSYS_AI_MODEL` to your deployment identifier. Append `--ai-preview --json` to a noninteractive Compose initialization command to inspect the request. Preview works without a credential, network access or plan creation.
+
+Replace `--ai-preview` with `--ai` only after configuring `CHAOSYS_AI_URL` and `CHAOSYS_AI_KEY` securely. The model sees catalog IDs, graph counts, and whether tracing and assertions are enabled. It can prioritize a subset of existing fault IDs. The CLI retains the remaining experiments in their original relative order. Invalid rankings stop initialization. No model-generated shell commands, SQL, routes or expectations are accepted. Review the saved plan before running it.

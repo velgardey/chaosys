@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import argparse
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,37 +25,62 @@ def prepare_images():
                    check=True, env=env)
 
 
-def verify(report):
-    if report["verdict"] != "FAIL" or report["planned"] != 2 or report["gaps"] or report["errors"]:
+def verify(report, extended):
+    expected = {"http-503": 503, "delay": 200}
+    if extended:
+        expected.update({"http-429": 429, "http-500": 500, "http-502": 502,
+                         "http-504": 504, "malformed-json": 200, "empty-body": 200})
+    rows = report["results"]
+    if (report["verdict"] != "FAIL" or report["planned"] != len(expected)
+            or len(rows) != len(expected) or report["gaps"] or report["errors"]
+            or {row["fault"] for row in rows} != expected.keys()):
         raise ValueError(report)
-    outage, delay = report["results"]
-    for row in (outage, delay):
-        if not row["correlated"] or row["hits"] != 1 or row["verdict"] != "FAIL" or row["cleared"] is not True:
+    for row in rows:
+        if (not row["correlated"] or row["hits"] != 1
+                or row["verdict"] != "FAIL" or row["cleared"] is not True):
             raise ValueError(row)
         for phase in ("baseline", "recovery"):
             sample, = row[phase]
             if sample["status"] != 200 or sample["assertion"] is not True or sample["error"]:
                 raise ValueError(sample)
-    if "received 503" not in outage["reason"] or "600 ms deadline" not in delay["reason"]:
-        raise ValueError("Missing status or duration evidence")
-    interrupted, = outage["during"]
-    delayed, = delay["during"]
-    if outage["fault"] != "http-503" or interrupted["status"] != 503:
-        raise ValueError(interrupted)
-    if (delay["fault"] != "delay" or delayed["status"] != 200 or delayed["error"]
-            or delayed["assertion"] is not True or delayed["elapsed_ms"] < 750):
-        raise ValueError(delayed)
-    print(f"Grafana → Prometheus   503 propagated   ·   HTTP 200 in {delayed['elapsed_ms']} ms "
-          "exceeded 600 ms   ·   both recovered")
+        fault = row["fault"]
+        during, = row["during"]
+        if during["status"] != expected[fault]:
+            raise ValueError(row)
+        if fault == "delay":
+            if (during["error"] or during["assertion"] is not True or during["elapsed_ms"] < 750
+                    or "600 ms deadline" not in row["reason"]):
+                raise ValueError(row)
+        elif fault in {"malformed-json", "empty-body"}:
+            if during["error"] != "expected JSON":
+                raise ValueError(row)
+        elif f"received {expected[fault]}" not in row["reason"]:
+            raise ValueError(row)
+        print(f"{fault:16} HTTP {during['status']}  {during['elapsed_ms']} ms  ·  recovered")
 
 
-if __name__ == "__main__":
-    prepare_images()
+def exercise(extended):
     with tempfile.TemporaryDirectory() as directory:
-        for name in ("compose.yaml", "chaosys.yaml"):
-            shutil.copyfile(FIXTURE / name, Path(directory, name))
+        shutil.copyfile(FIXTURE / "compose.yaml", Path(directory, "compose.yaml"))
+        if extended:
+            subprocess.run(
+                [CLI, "init", "--compose", "--extended", "--trace", "--max-ms", "600",
+                 "--assert", "/status", '"success"', "--path",
+                 "/api/datasources/proxy/uid/labmetrics/api/v1/status/buildinfo", "--json"],
+                cwd=directory, check=True, stdout=subprocess.DEVNULL,
+            )
+        else:
+            shutil.copyfile(FIXTURE / "chaosys.yaml", Path(directory, "chaosys.yaml"))
         run = subprocess.run([CLI, "test", "--json"], cwd=directory,
                              stdout=subprocess.PIPE, text=True)
         if run.returncode != 1:
-            raise RuntimeError(f"Expected two contract failures, got {run.returncode}: {run.stdout}")
-        verify(json.loads(run.stdout))
+            raise RuntimeError(f"Expected contract failures, got {run.returncode}: {run.stdout}")
+        return json.loads(run.stdout)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--extended", action="store_true", help="generate and exercise all eight faults")
+    args = parser.parse_args()
+    prepare_images()
+    verify(exercise(args.extended), args.extended)

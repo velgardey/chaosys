@@ -54,6 +54,7 @@ with tempfile.TemporaryDirectory() as tmp:
     config.write_text(config.read_text().replace("'off'", "'on'"))
     fixed = run("test")
     assert fixed["verdict"] == "PASS"
+    assert any("outside this plan" in w and "malformed-json" in w for w in fixed["warnings"])
     assert run("compare", broken["run_id"])["after"] == "PASS"
     assert run("report") == fixed
     print("Price fallback on    · HTTP 200 retained the price and stock stayed available", flush=True)

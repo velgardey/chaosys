@@ -36,7 +36,10 @@ async fn authenticated_lease_lifecycle_and_startup_recovery() {
     assert_eq!(denied.code(), tonic::Code::Unauthenticated);
     assert_eq!(
         client.capabilities().await.unwrap(),
-        ["http-429", "http-500", "http-503", "delay"]
+        faults::CATALOG
+            .iter()
+            .map(|fault| fault.id)
+            .collect::<Vec<_>>()
     );
     assert!(client.activate("other", 100).await.is_err());
     assert!(client.activate("http-429", 0).await.is_err());
@@ -125,6 +128,65 @@ async fn authenticated_lease_lifecycle_and_startup_recovery() {
 }
 
 #[tokio::test]
+async fn expanded_faults_replace_both_simulator_and_proxy_responses() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = reconcile(directory.path().join("journal")).unwrap();
+    let simulator = dependency_router(service.clone(), None);
+    // A forwarded request would stall on this listener.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let proxy = dependency_router(service.clone(), Some(Upstream::new(&origin).unwrap()));
+    for (fault, expected) in [
+        ("http-502", 502),
+        ("http-504", 504),
+        ("malformed-json", 200),
+        ("empty-body", 200),
+    ] {
+        let lease = service
+            .activate(Request::new(ActivateRequest {
+                fault: fault.into(),
+                duration_ms: 10_000,
+                expected_traces: vec![],
+            }))
+            .await
+            .unwrap()
+            .into_inner()
+            .lease;
+        for router in [&simulator, &proxy] {
+            let response = router
+                .clone()
+                .oneshot(HttpRequest::new(Body::empty()))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+            let (parts, body) = response.into_parts();
+            let bytes = axum::body::to_bytes(body, 1024).await.unwrap();
+            match fault {
+                "malformed-json" => {
+                    assert_eq!(parts.headers[header::CONTENT_TYPE], "application/json");
+                    assert!(!bytes.is_empty());
+                    assert!(serde_json::from_slice::<serde_json::Value>(&bytes).is_err());
+                }
+                "empty-body" => assert!(bytes.is_empty()),
+                _ => assert_eq!(bytes, "simulated dependency fault"),
+            }
+        }
+        let status = service
+            .status(Request::new(Empty {}))
+            .await
+            .unwrap()
+            .into_inner();
+        assert_eq!(status.hit_count, 2);
+        assert_eq!(status.forwarded_count, 0);
+        service
+            .clear(Request::new(ClearRequest { lease }))
+            .await
+            .unwrap();
+        assert_eq!(http_status(&simulator).await, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
 async fn clear_retries_failed_journal_cleanup_without_reapplying_fault() {
     let directory = tempfile::tempdir().unwrap();
     let journal = directory.path().join(".chaosys-agent.json");
@@ -147,8 +209,10 @@ async fn clear_retries_failed_journal_cleanup_without_reapplying_fault() {
     std::fs::remove_file(&journal).unwrap();
     std::fs::create_dir(&journal).unwrap();
     assert!(service.clear(clear()).await.is_err());
-    let (status, _) = dependency(State(service.clone()), HeaderMap::new()).await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        http_status(&dependency_router(service.clone(), None)).await,
+        StatusCode::OK
+    );
 
     std::fs::remove_dir(&journal).unwrap();
     std::fs::write(&journal, "restored journal").unwrap();
