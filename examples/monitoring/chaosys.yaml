@@ -1,0 +1,25 @@
+version: 1
+target: http://127.0.0.1:3000/api/datasources/proxy/uid/labmetrics/api/v1/status/buildinfo
+compose:
+  app: grafana
+  variable: METRICS_URL
+  dependency: prometheus
+  upstream_port: 9090
+experiments:
+  - id: missing-metrics
+    fault: http-503
+    requests: 1
+    correlate: true
+    baseline: 200
+    during: 200
+    field: /status
+    value: success
+  - id: slow-metrics
+    fault: delay
+    requests: 1
+    correlate: true
+    baseline: 200
+    during: 200
+    max_ms: 600
+    field: /status
+    value: success

@@ -63,7 +63,9 @@ pub fn help() {
 
   {accent}Project{reset}
     discover      Inventory local Compose and OpenAPI files
-    compose init  Draft a plan for an isolated HTTP service pair
+    init --compose --guided  Choose a dependency and draft an isolated plan
+    compose init [APP VARIABLE] [--path /route] [--assert POINTER JSON] [--trace] [--seed N]
+    test          Run the reviewed readiness checks and save a report
     compose plan  Preview dependency routing without starting Docker
     compose doctor  Validate isolation, Docker and local images
     compose run   Run exploratory tests inside a disposable project

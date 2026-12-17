@@ -29,6 +29,12 @@ pub(crate) fn list_plan(plan: &Plan) {
                 e.fault, e.baseline, e.during, e.baseline, e.requests
             ),
         );
+        for (n, step) in e.steps.iter().enumerate() {
+            ui::step(
+                &format!("Step {}", n + 1),
+                &format!("GET {} · HTTP {} · {}", step.path, step.status, step.field),
+            );
+        }
         ui::step("Path", plan.path_for(e));
         ui::step(
             "Fault evidence",
@@ -79,8 +85,13 @@ pub async fn dispatch(args: &[&str], json: bool) -> Result<u8, String> {
     let result = match args {
         ["report"] | ["report", _] => return crate::history::report(args.get(1).copied(), json),
         ["compare", id] => return crate::history::compare(id, json),
-        ["discover"] => return crate::check::discover(json),
-        ["check"] => return crate::check::check(project()?, json).await,
+        ["test" | "check"] => {
+            let plan = project()?;
+            if plan.compose.is_some() {
+                return crate::compose::execute("check", plan, json).await;
+            }
+            return crate::check::check(plan, json).await;
+        }
         ["init"] => {
             let services = plan::init(Path::new("."))?;
             let plan = project()?;
@@ -123,6 +134,9 @@ pub async fn dispatch(args: &[&str], json: bool) -> Result<u8, String> {
         }
         ["plan"] => {
             let plan = project()?;
+            if plan.compose.is_some() {
+                return crate::compose::execute("plan", plan, json).await;
+            }
             if !json {
                 list_plan(&plan);
                 ui::step("Next", "chaosys run [ID]");
@@ -164,6 +178,12 @@ pub async fn dispatch(args: &[&str], json: bool) -> Result<u8, String> {
         ["doctor"] | ["lab"] | ["run"] | ["run", _] => {
             let lab = args[0] == "lab";
             let mut plan = if lab { plan::simulator() } else { project()? };
+            if plan.compose.is_some() {
+                if args.len() != 1 {
+                    return Err("Run the complete isolated plan with chaosys run.".into());
+                }
+                return crate::compose::execute(args[0], plan, json).await;
+            }
             if let Some(id) = args.get(1) {
                 plan.experiments.retain(|e| e.id == *id);
                 if plan.experiments.is_empty() {

@@ -25,6 +25,10 @@ pub struct Imported {
 pub struct Observation {
     pub path: String,
     pub correlated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub step_statuses: Vec<u16>,
     #[serde(flatten)]
     pub row: ResultRow,
 }
@@ -60,11 +64,24 @@ impl Observation {
             && r.verdict == Verdict::Pass
             && r.cleared == Some(true)
             && (1..=3).contains(&count)
+            && count * (1 + self.step_statuses.len()) <= 4
             && r.hits == count as u64
             && [&r.baseline, &r.during, &r.recovery].iter().all(|phase| {
                 phase.len() == count
                     && phase.iter().all(|s| {
-                        s.status.is_some() && s.error.is_none() && s.assertion == Some(true)
+                        s.status.is_some()
+                            && self.max_ms.is_none_or(|limit| s.elapsed_ms <= limit)
+                            && s.error.is_none()
+                            && s.assertion == Some(true)
+                            && s.steps.len() == self.step_statuses.len()
+                            && s.steps.iter().zip(&self.step_statuses).enumerate().all(
+                                |(i, (step, expected))| {
+                                    step.index == i + 1
+                                        && step.expected_status == *expected
+                                        && step.max_ms == self.max_ms
+                                        && step.passed()
+                                },
+                            )
                     })
             })
     }

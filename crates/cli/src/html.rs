@@ -142,6 +142,14 @@ article,aside{break-inside:avoid}h2{break-after:avoid}}
             text(&row["fault"])
         )
         .unwrap();
+        if !items(&row["step_statuses"]).is_empty() {
+            write!(
+                out,
+                "<small>{} preceding GETs per sample</small>",
+                items(&row["step_statuses"]).len()
+            )
+            .unwrap();
+        }
         for (key, label) in [
             ("baseline", "Baseline"),
             ("during", "Fault active"),
@@ -195,7 +203,7 @@ mod tests {
         let html = render(&json!({
             "errors":["Error text"],"failures":["Failure text"],"scope":"simulator","planned":2,"uncovered_routes":["/cart"],
             "imports":[{"name":"suite","format":"junit","failed":3}],
-            "results":[{"path":"/orders", "correlated":true,
+            "results":[{"path":"/orders", "correlated":true,"step_statuses":[200,200],
                 "during":[{"elapsed_ms":9},{"elapsed_ms":2}]}]
         }));
         for expected in [
@@ -207,6 +215,7 @@ mod tests {
             "3 failed",
             "/orders",
             "Correlated",
+            "2 preceding GETs per sample",
             "n=2 · 9 ms max",
         ] {
             assert!(html.contains(expected), "missing {expected}");

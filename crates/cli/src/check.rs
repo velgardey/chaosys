@@ -73,33 +73,6 @@ fn imports(plan: &Plan, gate: &mut Gate) -> Vec<Imported> {
     records
 }
 
-pub fn discover(json: bool) -> Result<u8, String> {
-    let inventory = discovery::discover(Path::new("."))?;
-    if json {
-        println!("{}", json!(inventory));
-    } else {
-        for service in inventory.services {
-            ui::step(
-                &service.name,
-                &format!("{}  {}", service.kind, service.dependencies.join(", ")),
-            );
-        }
-        for connection in inventory.connections {
-            ui::step(
-                &format!("{} → {}", connection.source, connection.target),
-                &format!("{}  {}", connection.protocol, connection.environment),
-            );
-        }
-        for route in inventory.routes {
-            ui::step("GET", &route);
-        }
-        for warning in inventory.warnings {
-            ui::step("Scope", &warning);
-        }
-    }
-    Ok(0)
-}
-
 pub async fn check(plan: Plan, json: bool) -> Result<u8, String> {
     let inventory = discovery::discover(Path::new("."))?;
 
@@ -140,6 +113,8 @@ pub fn finish(
         results.push(Observation {
             path: plan.path_for(e).into(),
             correlated: e.correlate,
+            max_ms: e.max_ms,
+            step_statuses: e.steps.iter().map(|step| step.status).collect(),
             row,
         });
     }

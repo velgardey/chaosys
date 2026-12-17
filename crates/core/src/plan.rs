@@ -12,7 +12,30 @@ const PLAN_NAME: &str = "chaosys.yaml";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ComposeBinding {
+    pub app: String,
+    pub variable: String,
+    pub dependency: String,
+    pub upstream_port: u16,
+    /// Optional, application-owned synthetic fixture seed for disposable runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub path: String,
+    pub status: u16,
+    pub field: String,
+    pub value: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Plan {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compose: Option<ComposeBinding>,
     #[serde(default)]
     pub readiness: crate::gate::Policy,
     pub version: u32,
@@ -23,6 +46,8 @@ pub struct Plan {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Experiment {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Step>,
     pub id: String,
     pub fault: String,
     #[serde(default)]
@@ -64,9 +89,11 @@ fn valid_target(target: &str) -> bool {
     else {
         return false;
     };
-    !port.starts_with('0')
-        && parse_port(port).is_some()
-        && !path.starts_with('/')
+    !port.starts_with('0') && parse_port(port).is_some() && valid_path_tail(path)
+}
+
+fn valid_path_tail(path: &str) -> bool {
+    !path.starts_with('/')
         && !path.split('/').any(|segment| {
             matches!(
                 segment.to_ascii_lowercase().replace("%2e", ".").as_str(),
@@ -98,13 +125,21 @@ impl Plan {
     pub fn target_for(&self, experiment: &Experiment) -> String {
         match &experiment.path {
             None => self.target.clone(),
-            Some(path) => format!(
-                "{}{}",
-                self.target.split('/').take(3).collect::<Vec<_>>().join("/"),
-                path
-            ),
+            Some(path) => target_with_path(&self.target, path),
         }
     }
+}
+
+pub fn target_with_path(target: &str, path: &str) -> String {
+    format!(
+        "{}{}",
+        target.split('/').take(3).collect::<Vec<_>>().join("/"),
+        path
+    )
+}
+
+fn valid_local_path(path: &str) -> bool {
+    !path.contains('%') && path.strip_prefix('/').is_some_and(valid_path_tail)
 }
 
 fn valid_pointer(pointer: &str) -> bool {
@@ -166,14 +201,41 @@ pub fn validate(plan: &Plan) -> Result<(), String> {
     let mut ids = HashSet::new();
     for (index, experiment) in plan.experiments.iter().enumerate() {
         let number = index + 1;
-        if let Some(path) = &experiment.path
-            && (!path.starts_with('/')
-                || path.starts_with("//")
-                || path.contains('%')
-                || path.split('/').any(|p| matches!(p, "." | ".."))
-                || !valid_target(&plan.target_for(experiment)))
+        if experiment
+            .path
+            .as_deref()
+            .is_some_and(|path| !valid_local_path(path))
         {
             return Err(format!("experiment {number} needs an absolute local path"));
+        }
+        if !(1..=3).contains(&experiment.requests) {
+            return Err(format!(
+                "experiment {number} must use between 1 and 3 requests per phase"
+            ));
+        }
+        if !experiment.steps.is_empty() {
+            if !experiment.correlate || experiment.field.is_none() {
+                return Err(format!(
+                    "experiment {number} with steps requires correlate: true and a final JSON assertion"
+                ));
+            }
+            // Leave time to observe the ten-second lease after two seconds per GET.
+            if (experiment.steps.len() + 1) * experiment.requests as usize > 4 {
+                return Err(format!(
+                    "experiment {number} exceeds four GETs per phase including steps"
+                ));
+            }
+            for (i, step) in experiment.steps.iter().enumerate() {
+                if !valid_local_path(&step.path)
+                    || !(100..=599).contains(&step.status)
+                    || !valid_pointer(&step.field)
+                {
+                    return Err(format!(
+                        "experiment {number} step {} needs a local path, HTTP status and JSON pointer",
+                        i + 1
+                    ));
+                }
+            }
         }
         if !valid_id(&experiment.id) || !ids.insert(&experiment.id) {
             return Err(format!(
@@ -187,11 +249,6 @@ pub fn validate(plan: &Plan) -> Result<(), String> {
         {
             return Err(format!(
                 "experiment {number} must use HTTP status codes from 100 to 599"
-            ));
-        }
-        if !(1..=3).contains(&experiment.requests) {
-            return Err(format!(
-                "experiment {number} must use between 1 and 3 requests per phase"
             ));
         }
         if experiment
@@ -286,12 +343,14 @@ fn discover_compose(dir: &Path) -> (Vec<String>, Option<u16>) {
 
 pub fn simulator() -> Plan {
     Plan {
+        compose: None,
         version: 1,
         readiness: Default::default(),
         target: DEFAULT_TARGET.into(),
         experiments: faults::CATALOG
             .iter()
             .map(|fault| Experiment {
+                steps: vec![],
                 id: fault.id.into(),
                 fault: fault.id.into(),
                 correlate: false,
@@ -323,6 +382,9 @@ pub fn init(dir: &Path) -> Result<Vec<String>, String> {
 pub fn create(dir: &Path, plan: &Plan) -> Result<(), String> {
     validate(plan)?;
     let yaml = serde_yaml::to_string(plan).map_err(|error| error.to_string())?;
+    if yaml.len() as u64 > MAX_YAML_BYTES {
+        return Err("Generated plan exceeds 256 KiB.".into());
+    }
     let path = dir.join(PLAN_NAME);
     let mut file = OpenOptions::new()
         .write(true)
@@ -433,6 +495,35 @@ mod tests {
         ];
         for (yaml, wanted) in examples {
             assert_eq!(compose_port(&serde_yaml::from_str(yaml).unwrap()), wanted);
+        }
+    }
+
+    #[test]
+    fn workflows_are_local_bounded_and_correlated() {
+        let mut plan = simulator();
+        let step = "path: /cart\nstatus: 200\nfield: /discount\nvalue: null";
+        assert!(serde_yaml::from_str::<Step>(step.split("\nvalue").next().unwrap()).is_err());
+        let e = &mut plan.experiments[0];
+        e.steps.push(serde_yaml::from_str(step).unwrap());
+        e.field = Some("/total".into());
+        e.value = Some(Value::from(42));
+        assert!(validate(&plan).is_err());
+        plan.experiments[0].correlate = true;
+        plan.experiments[0].requests = 2;
+        validate(&plan).unwrap();
+        plan.experiments[0].requests = 3;
+        assert!(validate(&plan).is_err());
+        plan.experiments[0].requests = 1;
+        for path in [
+            "//host",
+            "http://host/",
+            "/../app",
+            "/%2f",
+            "/?token",
+            "/#frag",
+        ] {
+            plan.experiments[0].steps[0].path = path.into();
+            assert!(validate(&plan).is_err());
         }
     }
 

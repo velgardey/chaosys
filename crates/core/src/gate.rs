@@ -172,6 +172,7 @@ mod tests {
 
     fn exercise() -> (Plan, ResultRow) {
         let plan = Plan {
+            compose: None,
             readiness: Policy {
                 require_all_gets: true,
                 required_faults: vec!["http-503".into()],
@@ -181,6 +182,7 @@ mod tests {
             version: 1,
             target: "http://127.0.0.1:47113/health".into(),
             experiments: vec![Experiment {
+                steps: vec![],
                 id: "availability".into(),
                 fault: "http-503".into(),
                 correlate: true,
@@ -194,6 +196,7 @@ mod tests {
             }],
         };
         let sample = || Sample {
+            steps: vec![],
             status: Some(200),
             elapsed_ms: 1,
             assertion: Some(true),

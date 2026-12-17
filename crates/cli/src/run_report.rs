@@ -65,6 +65,16 @@ impl Report {
                         ("Recovery", &row.recovery),
                     ] {
                         for sample in samples {
+                            for step in &sample.steps {
+                                ui::outcome(
+                                    step.passed(),
+                                    &format!("{name} · step {}", step.index),
+                                    &format!(
+                                        "{} ms · expected HTTP {}",
+                                        step.elapsed_ms, step.expected_status
+                                    ),
+                                );
+                            }
                             let assertion = match sample.assertion {
                                 Some(true) => "matched",
                                 Some(false) => "mismatch",

@@ -20,6 +20,7 @@ jobs:
       - run: ./workflow.sh
       - run: ./scripts/check-compose.sh
       - run: python3 scripts/check-compose-interrupt.py
+      - run: python3 scripts/check-storefront.py
       - run: ./demo.sh
       - run: ./incidents.sh --json
       - run: python3 scripts/check-shop.py

@@ -23,55 +23,57 @@ use chaosys_core::{
 use serde_json::json;
 use std::{io::Read, path::Path, time::Duration};
 
-fn draft(dir: &Path) -> Result<Plan, String> {
-    let port = compose::detect(dir)?;
-    let inventory = discovery::discover(dir)?;
-    let mut plan = plan::simulator();
-    let route = match inventory.routes.as_slice() {
-        [only] if !inventory.incomplete_routes && !only.contains(['{', '}']) => only,
-        _ => "/",
-    };
-    plan.target = format!("http://127.0.0.1:{port}{route}");
-    for experiment in &mut plan.experiments {
-        experiment.during = 200;
-    }
-    plan::create(dir, &plan)?;
-    Ok(plan)
+pub async fn dispatch(action: &str, json: bool) -> Result<u8, String> {
+    let plan = plan::load(Path::new("chaosys.yaml"))?;
+    execute(action, plan, json).await
 }
 
-pub async fn dispatch(action: &str, json: bool) -> Result<u8, String> {
+pub async fn execute(action: &str, plan: Plan, json: bool) -> Result<u8, String> {
     let dir = Path::new(".");
     if !json {
         ui::banner("Isolated Compose");
     }
-    if action == "init" {
-        let plan = draft(dir)?;
-        if json {
-            println!("{}", json!({"plan":plan}));
-        } else {
-            ui::step("Created", "chaosys.yaml");
-            workflow::list_plan(&plan);
-            ui::step(
-                "Review",
-                "Set expected statuses and a safe GET path before compose doctor.",
-            );
-            ui::step(
-                "Readiness",
-                "Add field, value and trace forwarding for compose check.",
-            );
-        }
-        return Ok(0);
-    }
     if !matches!(action, "plan" | "doctor" | "run" | "check") {
         return Err("Use chaosys compose init, plan, doctor, run or check".into());
     }
-    let plan = plan::load(&dir.join("chaosys.yaml"))?;
+
     let port = reqwest::Url::parse(&plan.target)
         .ok()
         .and_then(|u| u.port_or_known_default())
         .ok_or("Invalid target port")?;
-    let prepared = compose::prepare(dir, port)?;
+    let selected = plan
+        .compose
+        .as_ref()
+        .map(|b| (b.app.as_str(), b.variable.as_str()));
+    let mut prepared = compose::prepare_selected(dir, port, selected)?;
+    if let Some(binding) = &plan.compose
+        && prepared.upstream != format!("http://{}:{}", binding.dependency, binding.upstream_port)
+    {
+        return Err(
+            "Compose dependency changed. Review the service and port in chaosys.yaml.".into(),
+        );
+    }
+    if let Some(seed) = plan.compose.as_ref().and_then(|b| b.seed) {
+        prepared.apply_seed(seed)?;
+        if !json {
+            ui::step("Fixture seed", &seed.to_string());
+        }
+    }
+    let services: Vec<_> = prepared.document["services"]
+        .as_object()
+        .ok_or("Invalid service graph")?
+        .keys()
+        .filter(|name| *name != "chaosys-cli")
+        .collect();
     if !json {
+        ui::step(
+            "Services",
+            &services
+                .iter()
+                .map(|s| s.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
         ui::step(
             "Route",
             &format!("{} → proxy → {}", prepared.app, prepared.dependency),
@@ -87,7 +89,7 @@ pub async fn dispatch(action: &str, json: bool) -> Result<u8, String> {
                 "{}",
                 json!({"app":prepared.app,"dependency":prepared.dependency,
                 "variable":prepared.variable,"upstream":prepared.upstream,"plan":plan,
-                "internal_network":true,"published_ports":[]})
+                "services":services,"internal_network":true,"published_ports":[]})
             );
         } else {
             workflow::list_plan(&plan);

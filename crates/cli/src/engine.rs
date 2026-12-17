@@ -301,6 +301,22 @@ pub fn display(row: &ResultRow) {
             ("During", &row.during),
             ("Recovery", &row.recovery),
         ] {
+            for step in samples
+                .iter()
+                .flat_map(|s| &s.steps)
+                .filter(|s| !s.passed())
+            {
+                ui::step(
+                    phase,
+                    &format!(
+                        "Step {} · {}",
+                        step.index,
+                        step.error
+                            .as_deref()
+                            .unwrap_or("unexpected status, JSON value or duration")
+                    ),
+                );
+            }
             if let Some(error) = samples.iter().find_map(|s| s.error.as_deref()) {
                 ui::step(phase, error);
             } else if samples.iter().any(|s| s.assertion == Some(false)) {

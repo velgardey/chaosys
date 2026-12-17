@@ -45,7 +45,8 @@ impl Project {
         check(
             Some(signals),
             self.compose()
-                .args(["up", "-d", "--pull", "never", "--no-build", &prepared.app]),
+                .args(["up", "-d", "--pull", "never", "--no-build"])
+                .args(services.keys().filter(|name| *name != "chaosys-cli")),
             "Docker Compose could not start the lab.",
         )
         .await?;

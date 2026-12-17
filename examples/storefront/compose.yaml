@@ -1,0 +1,14 @@
+services:
+  storefront:
+    image: chaosys-storefront:local
+    expose: [48080]
+    environment:
+      PRICING_URL: http://pricing:48081
+      STOCK_URL: http://stock:48082
+      FALLBACK: 'off'
+  pricing:
+    image: chaosys-example-pricing:local
+    expose: [48081]
+  stock:
+    image: chaosys-stock:local
+    expose: [48082]

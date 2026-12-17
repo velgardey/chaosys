@@ -10,6 +10,7 @@ mod incidents;
 mod invariants;
 #[cfg(unix)]
 mod lab;
+mod onboarding;
 mod payments;
 mod run_report;
 mod session;
@@ -42,6 +43,10 @@ async fn main() -> ExitCode {
         ["verify", "invariants", path] => invariants::verify(path, json),
         ["verify", "incidents"] => return incidents::verify(json),
         ["demo", "payments"] => return payments::demo(json).await,
+        ["compose", "init", rest @ ..] | ["init", "--compose", rest @ ..] => {
+            onboarding::init(rest, json)
+        }
+        ["discover"] => onboarding::discover(json),
         ["compose", action] => compose::dispatch(action, json).await,
         ["__compose-worker-v1", upstream] => compose::worker(upstream).await,
         // The parent holds the only writer. Even SIGKILL of the CLI closes

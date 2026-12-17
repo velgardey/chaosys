@@ -45,15 +45,19 @@ pub struct Service {
 // Only deserialize fields used for discovery. In particular, skip environment
 // blocks, server URLs and schema examples, even in diagnostic messages.
 #[derive(Deserialize)]
-struct Compose {
-    services: BTreeMap<String, Definition>,
+pub(crate) struct Compose {
+    pub services: BTreeMap<String, Definition>,
     include: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
-struct Definition {
+pub(crate) struct Definition {
+    pub ports: Option<serde_yaml::Value>,
+    pub expose: Option<serde_yaml::Value>,
+    pub healthcheck: Option<serde_yaml::Value>,
+    pub env_file: Option<IgnoredAny>,
     image: Option<String>,
-    environment: Option<serde_yaml::Value>,
+    pub environment: Option<serde_yaml::Value>,
     depends_on: Option<Dependencies>,
     #[serde(rename = "<<")]
     merge: Option<IgnoredAny>,
@@ -168,6 +172,13 @@ fn static_name(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+fn public_route(path: &str) -> bool {
+    path.len() <= 512
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/._-{}~".contains(&b))
+}
+
 impl Inventory {
     fn compose(&mut self, project: Compose) {
         let mut incomplete = project.include.is_some();
@@ -277,8 +288,7 @@ impl Inventory {
             if get.contains_key("$ref")
                 || !path.starts_with('/')
                 || path.starts_with("//")
-                || path.contains(['?', '#', '$', '\\'])
-                || path.chars().any(|c| c.is_control() || c.is_whitespace())
+                || !public_route(&path)
             {
                 skipped = true;
                 continue;
@@ -300,6 +310,13 @@ impl Inventory {
 }
 
 pub fn discover(dir: &Path) -> Result<Inventory, String> {
+    discover_with(dir, |_| {})
+}
+
+pub(crate) fn discover_with(
+    dir: &Path,
+    inspect: impl FnOnce(&Compose),
+) -> Result<Inventory, String> {
     if !dir.is_dir() {
         return Err("discovery requires a local directory".into());
     }
@@ -313,7 +330,10 @@ pub fn discover(dir: &Path) -> Result<Inventory, String> {
             "docker-compose.yml",
         ],
     ) {
-        Ok(Some(project)) => inventory.compose(project),
+        Ok(Some(project)) => {
+            inspect(&project);
+            inventory.compose(project);
+        }
         Ok(None) => inventory.warnings.push("No Compose file found.".into()),
         Err(message) => inventory.warnings.push(message),
     }

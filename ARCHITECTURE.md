@@ -100,6 +100,12 @@ See the [initial engineering review](docs/code-review.md) for remaining risks an
 
 ## Isolated Compose execution
 
+The [application map](crates/core/src/application.rs) records static hints and their provenance. The independent, stricter Compose parser decides which HTTP links are eligible. A service can appear in the map without being safe to launch. Keeping these parsers separate lets discovery describe files with mounts, build instructions or interpolation while execution rejects them.
+
+The [onboarding CLI](crates/cli/src/onboarding.rs) pins the caller, environment key, upstream service and port in a version 1 plan. The host resolves this binding again before each run and rejects destination drift. An optional numeric seed is passed to the caller. A single selected link keeps the fault attributable while other services can serve control requests.
+
+Ordered GET steps are evaluated before every final request. Only the final request carries its correlation ID. A successful control step cannot substitute for a missing fault hit. Hosts retain status, timing and assertion results without saving response bodies. The plan hash includes steps and binding, but does not establish image identity.
+
 The static [planner](crates/core/src/compose.rs) constructs a fresh document from an allowlist. The original file is never submitted to Docker. The [host runner](crates/cli/src/compose/docker.rs) validates the generated document, checks local images, creates a unique project and starts a worker in the application's network namespace. The worker reads the plan from stdin and revalidates it before starting the private agent. Only the host can invoke Docker, read external evidence or archive reports.
 
 The agent proxies GETs to one fixed service origin. It records the last 64 distinct successful unfaulted request IDs separately from the active lease's fault hits. For correlated plans the engine requires each healthy sample to have reached the upstream. A late response from the delay experiment cannot satisfy recovery. An application without trace forwarding can still use exploratory runs with aggregate evidence.

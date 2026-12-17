@@ -7,14 +7,16 @@
 - Disposable PostgreSQL row contention and Redis stale price adapters with a four-service checkout comparison.
 - Offline integer business rules against application-provided JSON facts.
 - Eight Docker incident controls for PostgreSQL, Redis and connection behavior.
-- Opt-in two-service Compose execution with a real HTTP upstream, generated isolation, trace verification and project cleanup.
+- A versioned application map, guided setup and isolated execution of supported 2–12 service Compose graphs. One selected HTTP dependency receives faults.
+- Ordered GET steps, application-owned synthetic seeds, trace verification and archived readiness reports.
+- Separate benchmarks for static inventory and live proxy behavior. See [onboarding](docs/onboarding.md).
 - Local Linux CLI packaging and checksum verification.
 - Readiness checks, static discovery, saved reports and same-plan comparisons, with optional k6 and JUnit evidence.
 - Optional ranking of existing experiments through a configured chat completions endpoint.
 
 ## Next engineering milestones
 
-1. Strengthen request correlation across retries, background traffic and mixed cache hits with causal evidence.
+1. Validate more application-owned business workflows beyond the proxy benchmarks. Strengthen request correlation across retries, background traffic and mixed cache hits with causal evidence.
 2. Support application-owned verification hooks and state observations with separate read-only authority. Keep sensitive values out of reports.
 3. Extend fixture-only PostgreSQL and Redis adapters to application-owned resources only after modeling persistent side effects, independent recovery and restart reconciliation. Migrate each lab scenario with parity tests.
 4. Exercise real version transitions, replica promotion and client reconnection across a published compatibility matrix.

@@ -2,6 +2,24 @@
 
 Test what a backend returns when a dependency fails. The Rust CLI records a baseline, applies a short fault, repeats the request, clears the fault and verifies recovery. Choose the standalone simulator or an isolated Compose project with a real HTTP upstream.
 
+## Bring your own Compose application
+
+Run `chaosys discover` in a project directory to see services, ports, declared health checks and possible dependency links. It works offline and explains when an isolated test requires a smaller fixture. For a [supported application](docs/compose.md#compatibility-limits), build the worker once with `sh scripts/build-cli.sh` from this checkout. Then run these commands in your private test directory.
+
+```sh
+chaosys init --compose --guided
+chaosys plan
+chaosys doctor
+chaosys test
+chaosys report
+```
+
+Review every generated path before starting Docker. Use `chaosys run` to explore an app without trace forwarding. For a readiness decision, `chaosys test` requires both per-request traces and a business assertion. See the [onboarding guide](docs/onboarding.md) for noninteractive setup and CI.
+
+Try `./storefront-demo.sh` on Linux with Rust 1.91.1, Docker Compose v2, BuildKit and Python 3. It checks stock while disrupting pricing, catches a missing price behind HTTP 200, and verifies the repair in a fresh project.
+
+Try the [Grafana and Prometheus test](docs/monitoring.md) to see how a valid response can miss a deadline. See what Chaosys [discovered in five public projects](docs/discovery-benchmark.md) and [tested live with five HTTP servers](docs/benchmark-http.md).
+
 ## See a checkout fail even when HTTP looks right
 
 Run `./shop-demo.sh` on Linux with Rust 1.91.1, Docker Engine and Compose v2. The CLI runs a faulty checkout and a corrected checkout against real PostgreSQL and Redis with a synthetic payment provider. It catches orphan charges, stale prices and duplicate payments by comparing HTTP receipts with orders, inventory and the provider ledger.

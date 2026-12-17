@@ -18,6 +18,7 @@ python3 scripts/check-terminal.py
 ./workflow.sh
 ./scripts/check-compose.sh
 python3 scripts/check-compose-interrupt.py
+python3 scripts/check-storefront.py
 node --test examples/payments/demo.test.ts
 ./demo.sh
 ./incidents.sh --json
@@ -25,3 +26,5 @@ python3 scripts/check-shop.py
 ```
 
 The shell runners exercise disposable Compose projects. Keep lab fixtures scoped to their own project and preserve offline verification.
+
+For changes to application onboarding, see the optional [discovery](docs/discovery-benchmark.md), [proxy](docs/benchmark-http.md) and [monitoring](docs/monitoring.md) benchmarks. They require external downloads. Keep static inventory results separate from live verification.

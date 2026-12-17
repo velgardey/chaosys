@@ -43,6 +43,10 @@ Treat the project directory and reports as trusted local inputs. Readiness histo
 
 Use trusted local images, a private project directory and a disposable Linux Docker daemon. The runner explicitly selects `/var/run/docker.sock` and ignores the current Docker context and environment. The generated project uses an internal bridge with an isolated IPv4 gateway, drops container capabilities, disallows privilege escalation and publishes no ports. The worker shares the app's loopback namespace. Docker isolation does not make untrusted images safe. Image defaults can still run code or declare anonymous volumes.
 
+Inspect all services before execution. Every service in the accepted graph starts, even when only one dependency receives a fault. Use a private directory with trusted local images. A plan pins a route. Image tags and other services can still change. A freshly initialized Compose plan also selects Docker execution for ordinary `doctor`, `run`, `test` and `check` commands. All workflow steps must be safe to repeat. An application can still mutate state on GET.
+
+Discovery and plan previews include service names, selected variable names, paths and assertion constants. Never put secrets in those fields, seed values or CLI arguments. Connection names and route syntax are filtered, but this cannot reliably detect secrets.
+
 Only use synthetic environment values. The planner rejects common credential and runtime variable names but cannot recognize every secret. Values enter the temporary configuration and Docker container metadata. Never pass production credentials, customer data or sensitive query strings. The GET proxy strips request headers before forwarding and does not support authentication.
 
 On ordinary failure, Ctrl+C or SIGTERM, the host attempts project-scoped teardown including anonymous volumes. Cleanup failure returns exit 2. SIGKILL, host failure or a disconnected daemon can leave resources behind. Identify the exact `chaosys-test-<uuid>` project from terminal output or Docker labels, inspect the resources and remove only that project's containers, networks and volumes. Do not use a global prune operation.

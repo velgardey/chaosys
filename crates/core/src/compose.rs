@@ -1,7 +1,12 @@
-//! Import the static subset of Compose used by isolated two-service labs.
+//! Import the static subset of Compose used by isolated labs.
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, io::Read, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::Read,
+    path::Path,
+};
 
 const FILE_NAMES: [&str; 4] = [
     "compose.yaml",
@@ -257,7 +262,69 @@ fn edge(value: &str) -> Option<(&str, u16, bool)> {
     Some((host, positive_port(port)?, address.ends_with('/')))
 }
 
-fn read_lab(dir: &Path) -> Result<Lab, String> {
+// Declared startup dependencies and literal HTTP links form one DAG.
+// A selected caller can sit anywhere in the connected component.
+fn validate_graph(services: &BTreeMap<String, Service>) -> Result<(), String> {
+    let mut remaining: BTreeSet<_> = services.keys().collect();
+    while !remaining.is_empty() {
+        let leaf = remaining
+            .iter()
+            .copied()
+            .find(|name| {
+                services[*name]
+                    .depends_on
+                    .iter()
+                    .all(|dep| !remaining.contains(dep))
+            })
+            .ok_or("Compose dependencies must not contain cycles.")?;
+        remaining.remove(leaf);
+    }
+
+    let mut connected = BTreeSet::from([services.first_key_value().unwrap().0]);
+    loop {
+        let before = connected.len();
+        for (name, service) in services {
+            for dep in &service.depends_on {
+                if connected.contains(name) || connected.contains(dep) {
+                    connected.extend([name, dep]);
+                }
+            }
+        }
+        if connected.len() == services.len() {
+            return Ok(());
+        }
+        if connected.len() == before {
+            return Err("Compose services must form one connected graph.".into());
+        }
+    }
+}
+
+impl Prepared {
+    /// Never override an existing fixture setting or pass arbitrary environment keys.
+    pub fn apply_seed(&mut self, seed: u32) -> Result<(), String> {
+        let env = self.document["services"][&self.app]["environment"]
+            .as_object_mut()
+            .ok_or("Missing application environment")?;
+        if env.contains_key("CHAOSYS_SEED") {
+            return Err("CHAOSYS_SEED is already configured in Compose.".into());
+        }
+        env.insert("CHAOSYS_SEED".into(), json!(seed.to_string()));
+        Ok(())
+    }
+}
+
+struct Graph {
+    services: BTreeMap<String, Service>,
+    environments: BTreeMap<String, BTreeMap<String, String>>,
+    routes: Vec<Route>,
+}
+
+struct Route {
+    binding: crate::plan::ComposeBinding,
+    trailing_slash: bool,
+}
+
+fn read_graph(dir: &Path) -> Result<Graph, String> {
     let mut path = None;
     for name in FILE_NAMES {
         let candidate = dir.join(name);
@@ -279,15 +346,25 @@ fn read_lab(dir: &Path) -> Result<Lab, String> {
         return Err("The local Compose file exceeds 256 KiB.".into());
     }
     // Parse into a YAML value first, so duplicate mapping keys are errors.
-    let Document { services } = serde_yaml::from_slice::<serde_yaml::Value>(&contents)
+    let Document { mut services } = serde_yaml::from_slice::<serde_yaml::Value>(&contents)
         .and_then(serde_yaml::from_value)
         .map_err(|_| "Compose uses unsupported or invalid configuration for the isolated lab.")?;
-    if services.len() != 2 || services.keys().any(|name| !valid_service_name(name)) {
-        return Err("Compose must declare two services with simple lowercase DNS names.".into());
+    if !(2..=12).contains(&services.len()) || services.keys().any(|name| !valid_service_name(name))
+    {
+        return Err(
+            "Compose must declare 2 to 12 services with simple lowercase DNS names.".into(),
+        );
     }
     let mut environments = BTreeMap::new();
-    let mut candidates = Vec::new();
-    for (name, service) in &services {
+    let names: BTreeSet<_> = services.keys().cloned().collect();
+    let mut routes = Vec::new();
+    for (name, service) in &mut services {
+        let mut dependencies = BTreeSet::new();
+        for dep in &service.depends_on {
+            if !names.contains(dep) || !dependencies.insert(dep.clone()) {
+                return Err("Compose depends_on must list unique, declared services.".into());
+            }
+        }
         if service.image.is_empty()
             || !service.image.as_bytes()[0].is_ascii_alphanumeric()
             || !service
@@ -301,47 +378,105 @@ fn read_lab(dir: &Path) -> Result<Lab, String> {
         let environment = service.static_environment()?;
         for (key, value) in &environment {
             if key.ends_with("_URL") {
+                if !crate::application::connection_name(key) {
+                    return Err(
+                        "Use a non-sensitive uppercase variable for HTTP dependencies.".into(),
+                    );
+                }
                 let (host, port, trailing_slash) = edge(value)
-                    .filter(|(host, _, _)| *host != name && services.contains_key(*host))
+                    .filter(|(host, _, _)| *host != name && names.contains(*host))
                     .ok_or(
-                        "Compose *_URL settings must point to the other service by name and port.",
+                        "Compose *_URL settings must point to another service by name and port.",
                     )?;
-                candidates.push((
-                    name.clone(),
-                    host.to_string(),
-                    key.clone(),
-                    port,
+                dependencies.insert(host.to_owned());
+                routes.push(Route {
+                    binding: crate::plan::ComposeBinding {
+                        app: name.clone(),
+                        dependency: host.into(),
+                        variable: key.clone(),
+                        upstream_port: port,
+                        seed: None,
+                    },
                     trailing_slash,
-                ));
+                });
             }
         }
+        service.depends_on = dependencies.into_iter().collect();
         environments.insert(name.clone(), environment);
     }
-    let [(app, dependency, variable, port, trailing_slash)] = candidates.as_slice() else {
-        return Err(
-            "Compose must declare one unambiguous HTTP dependency in a *_URL setting.".into(),
-        );
-    };
-    if !services[dependency].depends_on.is_empty()
-        || (!services[app].depends_on.is_empty()
-            && services[app].depends_on.as_slice() != [dependency.as_str()])
-    {
-        return Err("Only the app may depend on the inferred dependency.".into());
+    validate_graph(&services)?;
+    Ok(Graph {
+        services,
+        environments,
+        routes,
+    })
+}
+
+/// Only return selectable edges from a fully validated execution document.
+/// Inventory can accept richer inputs. Never treat it as permission to execute.
+pub fn candidates(dir: &Path) -> Result<Vec<crate::plan::ComposeBinding>, String> {
+    let graph = read_graph(dir)?;
+    let mut candidates = Vec::new();
+    for route in graph.routes {
+        if let [port] = graph.services[&route.binding.app].tcp_ports()?.as_slice()
+            && !matches!(port, 47111 | 47112)
+        {
+            candidates.push(route.binding);
+        }
     }
+    if candidates.is_empty() {
+        return Err("No internal HTTP dependency with a single eligible caller port.".into());
+    }
+    Ok(candidates)
+}
+
+fn read_lab(dir: &Path, selection: Option<(&str, &str)>) -> Result<Lab, String> {
+    let Graph {
+        services,
+        environments,
+        routes,
+    } = read_graph(dir)?;
+    let mut matching = routes.into_iter().filter(|route| {
+        let b = &route.binding;
+        selection.is_none_or(|pair| pair == (b.app.as_str(), b.variable.as_str()))
+    });
+    let Route {
+        binding,
+        trailing_slash,
+    } = matching
+        .next()
+        .ok_or("Compose must declare a matching HTTP dependency in a *_URL setting.")?;
+    if matching.next().is_some() {
+        return Err(
+            "Multiple HTTP dependencies. Run chaosys discover and select APP VARIABLE.".into(),
+        );
+    }
+    let crate::plan::ComposeBinding {
+        app,
+        dependency,
+        variable,
+        upstream_port: port,
+        ..
+    } = binding;
     Ok(Lab {
         services,
         environments,
-        app: app.clone(),
-        dependency: dependency.clone(),
-        variable: variable.clone(),
         upstream: format!("http://{dependency}:{port}"),
-        trailing_slash: *trailing_slash,
+        app,
+        dependency,
+        variable,
+        trailing_slash,
     })
 }
 
 /// Infer the app port when the app declares a single distinct TCP port.
 pub fn detect(dir: &Path) -> Result<u16, String> {
-    let lab = read_lab(dir)?;
+    detect_selected(dir, None)
+}
+
+/// Select an HTTP dependency by caller service and environment variable.
+pub fn detect_selected(dir: &Path, selection: Option<(&str, &str)>) -> Result<u16, String> {
+    let lab = read_lab(dir, selection)?;
     match lab.services[&lab.app].tcp_ports()?.as_slice() {
         [47111 | 47112] => Err("The app port is reserved for the local agent.".into()),
         [port] => Ok(*port),
@@ -351,6 +486,15 @@ pub fn detect(dir: &Path) -> Result<u16, String> {
 
 /// Generate a standalone Compose definition for an isolated lab.
 pub fn prepare(dir: &Path, target_port: u16) -> Result<Prepared, String> {
+    prepare_selected(dir, target_port, None)
+}
+
+/// Isolate the full graph and route only the selected HTTP edge through the agent.
+pub fn prepare_selected(
+    dir: &Path,
+    target_port: u16,
+    selection: Option<(&str, &str)>,
+) -> Result<Prepared, String> {
     let Lab {
         services,
         mut environments,
@@ -359,7 +503,7 @@ pub fn prepare(dir: &Path, target_port: u16) -> Result<Prepared, String> {
         variable,
         upstream,
         trailing_slash,
-    } = read_lab(dir)?;
+    } = read_lab(dir, selection)?;
     if matches!(target_port, 47111 | 47112) {
         return Err("The app port is reserved for the local agent.".into());
     }
@@ -385,8 +529,8 @@ pub fn prepare(dir: &Path, target_port: u16) -> Result<Prepared, String> {
             "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"],
         });
-        if name == app {
-            definition["depends_on"] = json!([dependency]);
+        if !service.depends_on.is_empty() {
+            definition["depends_on"] = json!(service.depends_on);
         }
         isolated.insert(name, definition);
     }
@@ -456,6 +600,80 @@ services:
     impl Drop for Fixture {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn selects_one_edge_without_rewriting_the_rest_of_the_graph() {
+        let yaml = LAB.replace("    environment:", "    depends_on: [pricing, cache]\n    environment:\n      CACHE_URL: http://cache:6379");
+        let fixture = Fixture::new(&format!(
+            "{yaml}
+  cache:
+    image: cache:local
+    ports: ['6379:6379']
+  frontend:
+    image: frontend:local
+    environment: [CATALOG_URL=http://catalog:48080]
+"
+        ));
+        let edge = Some(("catalog", "PRICING_URL"));
+        assert!(detect(&fixture.0).is_err());
+        assert!(prepare(&fixture.0, 48080).is_err());
+        assert!(detect_selected(&fixture.0, Some(("frontend", "PRICING_URL"))).is_err());
+        assert_eq!(detect_selected(&fixture.0, edge).unwrap(), 48080);
+        let prepared = prepare_selected(&fixture.0, 48080, edge).unwrap();
+        assert_eq!(prepared.upstream, "http://pricing:48081");
+        let services = &prepared.document["services"];
+        assert_eq!(
+            services["catalog"]["environment"]["PRICING_URL"],
+            "http://127.0.0.1:47112/"
+        );
+        assert_eq!(
+            services["catalog"]["environment"]["CACHE_URL"],
+            "http://cache:6379"
+        );
+        assert_eq!(
+            services["frontend"]["environment"]["CATALOG_URL"],
+            "http://catalog:48080"
+        );
+        assert_eq!(
+            services["catalog"]["depends_on"],
+            json!(["cache", "pricing"])
+        );
+        assert_eq!(services["frontend"]["depends_on"], json!(["catalog"]));
+        assert!(services["cache"].get("ports").is_none());
+        assert_eq!(services["cache"]["cap_drop"], json!(["ALL"]));
+    }
+
+    #[test]
+    fn rejects_invalid_graphs_even_with_an_explicit_selection() {
+        for extra in [
+            "",
+            "    depends_on: [missing]",
+            "    depends_on: [cache]",
+            "    depends_on: [pricing, pricing]",
+            "    depends_on: [pricing]\n    privileged: true",
+            "    depends_on: [pricing]\n    environment: [BAD_URL=https://private-fixture]",
+        ] {
+            let fixture = Fixture::new(&format!("{LAB}  cache:\n    image: cache:local\n{extra}"));
+            assert!(
+                prepare_selected(&fixture.0, 48080, Some(("catalog", "PRICING_URL"))).is_err(),
+                "{extra}"
+            );
+        }
+        let fixture = Fixture::new(&format!("{LAB}    depends_on: [catalog]"));
+        assert!(detect(&fixture.0).is_err());
+    }
+
+    #[test]
+    fn bounds_connected_graph_size() {
+        let mut yaml = LAB.to_owned();
+        for i in 0..11 {
+            yaml.push_str(&format!(
+                "  worker{i}:\n    image: worker:local\n    depends_on: [pricing]\n"
+            ));
+            let fixture = Fixture::new(&yaml);
+            assert_eq!(detect(&fixture.0).is_ok(), i < 10);
         }
     }
 
