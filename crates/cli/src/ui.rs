@@ -80,6 +80,7 @@ pub fn help() {
 
   {accent}Tools{reset}
     agent         Serve a local dependency using CHAOSYS_TOKEN
+    suggest --preview  Inspect the AI request offline
     suggest       Rank planned experiments through optional AI
     demo shop [faulty|fixed]   Compare order, inventory and payment evidence
     demo dependencies  Exercise PostgreSQL contention and Redis stale reads

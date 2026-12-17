@@ -27,6 +27,12 @@ struct Ranking {
     ranked_fault_ids: Vec<String>,
 }
 
+/// Build the same request as live ranking without reading a key or opening a socket.
+pub fn preview(plan: &Plan) -> Result<Value, String> {
+    let model = setting("CHAOSYS_AI_MODEL")?;
+    Ok(request_body(&model, &supported_fault_ids(plan)?))
+}
+
 /// Request a fault ranking using CHAOSYS_AI_URL (the complete HTTPS chat
 /// completions URL), CHAOSYS_AI_MODEL (the deployment) and CHAOSYS_AI_KEY
 /// (the bearer token). The result contains suggested_experiment_ids.

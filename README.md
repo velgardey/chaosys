@@ -118,6 +118,15 @@ Private agents are automatic. To keep the dependency available between runs, set
 
 `chaosys suggest --json` optionally requests an ordered subset of the plan's fault IDs from an OpenAI-compatible chat completions deployment. Configure `CHAOSYS_AI_URL` (full HTTPS endpoint), `CHAOSYS_AI_MODEL` (deployment identifier) and `CHAOSYS_AI_KEY` (bearer credential) securely outside the repo. Only a generic ranking prompt and supported fault IDs form the model context. The CLI maps accepted IDs to experiments locally. Suggestions never modify the plan or execute it. Live compatibility with your deployment has not been verified.
 
+For a GPT-6 Luna deployment, first inspect the request from a directory containing a reviewed `chaosys.yaml`. Replace the example name with your deployment identifier.
+
+```sh
+export CHAOSYS_AI_MODEL='my-luna-deployment'
+chaosys suggest --preview --json
+```
+
+Preview constructs the request body offline without reading a key. If your deployment supports HTTPS Chat Completions with bearer authentication, provide the endpoint and key through your secret manager, then run `chaosys suggest --json`. Review the suggested IDs with `chaosys plan` before choosing a run. Ranking covers supported plan faults only. It cannot launch the shop, generate SQL or change verification rules.
+
 ## Reproduce PostgreSQL and Redis incidents
 
 On Linux with Docker Compose v2, BuildKit, Bash and GNU timeout, run either command from the repository root.

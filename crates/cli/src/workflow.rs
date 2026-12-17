@@ -129,6 +129,14 @@ pub async fn dispatch(args: &[&str], json: bool) -> Result<u8, String> {
             }
             json!(plan)
         }
+        ["suggest", "--preview"] => {
+            let body = suggest::preview(&project()?)?;
+            if !json {
+                ui::step("Offline", "No request sent. No experiments started.");
+                println!("{body:#}");
+            }
+            body
+        }
         ["suggest"] => {
             let ranking = suggest::suggest(&project()?).await?;
             if !json {
