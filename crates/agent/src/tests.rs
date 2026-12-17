@@ -13,9 +13,7 @@ async fn authenticated_lease_lifecycle_and_startup_recovery() {
     assert!(!journal.exists());
     assert!(!journal.with_extension("json.pending").exists());
 
-    let router = Router::new()
-        .route("/", get(dependency))
-        .with_state(service.clone());
+    let router = dependency_router(service.clone(), None);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let token = parse_token("test-token-123456").unwrap();
@@ -77,6 +75,12 @@ async fn authenticated_lease_lifecycle_and_startup_recovery() {
         StatusCode::INTERNAL_SERVER_ERROR
     );
     client.clear(&lease).await.unwrap();
+    assert_eq!(client.forwarded_count().await.unwrap(), 0);
+    assert!(!client.confirmed_forwards(&[]).await.unwrap());
+    assert!(!client
+        .confirmed_forwards(&[uuid::Uuid::new_v4().to_string()])
+        .await
+        .unwrap());
     assert!(client.supports_correlation().await.unwrap());
     let a = uuid::Uuid::new_v4().to_string();
     let b = uuid::Uuid::new_v4().to_string();
@@ -159,4 +163,166 @@ async fn http_status(router: &Router) -> StatusCode {
         .await
         .unwrap()
         .status()
+}
+
+#[tokio::test]
+async fn forwards_get_and_counts_only_successful_upstream_responses() {
+    async fn fixture(uri: Uri, headers: HeaderMap) -> impl IntoResponse {
+        assert!(!headers.contains_key(header::AUTHORIZATION));
+        assert!(!headers.contains_key(TRACE_HEADER));
+        ([(header::SET_COOKIE, "secret=value")], uri.to_string())
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
+    let fixture = Router::new()
+        .route(
+            "/redirect",
+            get(|| async { axum::response::Redirect::temporary("/") }),
+        )
+        .route(
+            "/oversize",
+            get(|| async { vec![0; MAX_UPSTREAM_BODY + 1] }),
+        )
+        .fallback(get(fixture));
+    let server = tokio::spawn(async move { axum::serve(listener, fixture).await.unwrap() });
+    let directory = tempfile::tempdir().unwrap();
+    let service = reconcile(directory.path().join(".chaosys-agent.json")).unwrap();
+    let router = dependency_router(service.clone(), Some(Upstream::new(&origin).unwrap()));
+    let trace = uuid::Uuid::new_v4().to_string();
+    let request = |path, trace: &str| {
+        router.clone().oneshot(
+            HttpRequest::builder()
+                .uri(path)
+                .header(header::AUTHORIZATION, "secret")
+                .header(TRACE_HEADER, trace)
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let response = request("/subpath?x=1", &trace).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), MAX_UPSTREAM_BODY)
+            .await
+            .unwrap(),
+        "/subpath?x=1",
+    );
+    let response = request("/redirect", &trace).await.unwrap();
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert!(!response.headers().contains_key(header::LOCATION));
+    assert_eq!(
+        request("/oversize", &trace).await.unwrap().status(),
+        StatusCode::BAD_GATEWAY
+    );
+
+    let fault = service
+        .activate(Request::new(ActivateRequest {
+            fault: "http-503".into(),
+            duration_ms: 10_000,
+            expected_traces: vec![trace.clone()],
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        request("/", &trace).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let status = service
+        .status(Request::new(Empty {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(status.forwarded_count, 1);
+    assert_eq!(status.correlated_count, 1);
+    service
+        .clear(Request::new(ClearRequest { lease: fault.lease }))
+        .await
+        .unwrap();
+
+    service
+        .activate(Request::new(ActivateRequest {
+            fault: "delay".into(),
+            duration_ms: 10_000,
+            expected_traces: vec![trace.clone()],
+        }))
+        .await
+        .unwrap();
+    let start = Instant::now();
+    assert_eq!(request("/", &trace).await.unwrap().status(), StatusCode::OK);
+    assert!(start.elapsed() >= Duration::from_millis(750));
+    let status = service
+        .status(Request::new(Empty {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(status.forwarded_count, 1);
+    assert_eq!(status.correlated_count, 1);
+    service
+        .clear(Request::new(ClearRequest {
+            lease: status.lease,
+        }))
+        .await
+        .unwrap();
+    assert_eq!(request("/", &trace).await.unwrap().status(), StatusCode::OK);
+    let status = service
+        .status(Request::new(Empty {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(status.forwarded_count, 2);
+    assert_eq!(status.forwarded_traces, std::slice::from_ref(&trace));
+    let failed_trace = uuid::Uuid::new_v4().to_string();
+    assert_eq!(
+        request("/oversize", &failed_trace).await.unwrap().status(),
+        StatusCode::BAD_GATEWAY
+    );
+    let status = service
+        .status(Request::new(Empty {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!status.forwarded_traces.contains(&failed_trace));
+    let mut newest = String::new();
+    for _ in 0..MAX_FORWARDED_TRACES {
+        newest = uuid::Uuid::new_v4().to_string();
+        assert_eq!(
+            request("/", &newest).await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
+    let status = service
+        .status(Request::new(Empty {}))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(status.forwarded_traces.len(), MAX_FORWARDED_TRACES);
+    assert!(!status.forwarded_traces.contains(&trace));
+    assert_eq!(status.forwarded_traces.last(), Some(&newest));
+    server.abort();
+}
+
+#[test]
+fn accepts_only_a_local_service_origin_shape() {
+    for invalid in [
+        "https://service:80",
+        "http://service",
+        "http://service:0",
+        "http://service:+80",
+        "http://service:65536",
+        "http://service:80/",
+        "http://service:80?a=1",
+        "http://user@service:80",
+        "http://service.example:80",
+        "http://127.0.0.1:80",
+        "http://0x7f000001:80",
+        "http://-service:80",
+        "http://service-:80",
+        "http://sérvice:80",
+    ] {
+        assert!(Upstream::new(invalid).is_err(), "{invalid}");
+    }
+    assert!(Upstream::new("http://lab-fixture-1:8080").is_ok());
 }

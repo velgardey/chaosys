@@ -3,7 +3,7 @@
 use crate::{ui, workload};
 use chaosys_agent::AgentClient;
 use chaosys_core::plan::{Experiment, Plan};
-use chaosys_core::verification::{ResultRow, Verdict, matches};
+use chaosys_core::verification::{ResultRow, Sample, Verdict, matches};
 use reqwest::Client;
 use std::{future::Future, io, pin::Pin};
 
@@ -23,18 +23,57 @@ pub async fn preflight(agent: &mut AgentClient, plan: &Plan) -> Result<Vec<Strin
     Ok(capabilities)
 }
 
+fn traces(e: &Experiment) -> Vec<String> {
+    if e.correlate {
+        (0..e.requests)
+            .map(|_| uuid::Uuid::new_v4().to_string())
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// A healthy response may be a fallback. In proxy mode independently verify
+/// successful dependency calls before accepting either baseline or recovery.
+pub async fn healthy_phase(
+    agent: &mut AgentClient,
+    client: &Client,
+    target: &str,
+    e: &Experiment,
+    proxy: bool,
+) -> Result<(Vec<Sample>, bool), String> {
+    if !proxy {
+        return Ok((workload::measure(client, target, e).await, true));
+    }
+    let ids = traces(e);
+    let before = if ids.is_empty() {
+        agent.forwarded_count().await?
+    } else {
+        0
+    };
+    let samples = workload::measure_with_traces(client, target, e, &ids).await;
+    let confirmed = if ids.is_empty() {
+        agent.forwarded_count().await?.saturating_sub(before) >= u64::from(e.requests)
+    } else {
+        agent.confirmed_forwards(&ids).await?
+    };
+    Ok((samples, confirmed))
+}
+
 async fn execute(
     agent: &mut AgentClient,
     client: &Client,
     target: &str,
     e: &Experiment,
     row: &mut ResultRow,
-    pretty: bool,
+    mode: Mode,
     mut interrupt: Pin<&mut impl Future<Output = io::Result<()>>>,
 ) -> Result<(), String> {
-    let progress =
-        |phase: &str| pretty.then(|| ui::Spinner::start(&format!("{}  /  {phase}", e.id)));
-    {
+    let progress = |phase: &str| {
+        mode.pretty
+            .then(|| ui::Spinner::start(&format!("{}  /  {phase}", e.id)))
+    };
+    let (baseline, confirmed) = {
         let _spinner = progress("Baseline");
         tokio::select! {
             biased;
@@ -43,9 +82,10 @@ async fn execute(
                 row.decide(Verdict::Aborted, "Interrupted before activation");
                 return Ok(());
             },
-            samples = workload::measure(client,target,e) => row.baseline = samples,
+            samples = healthy_phase(agent,client,target,e,mode.proxy) => samples?,
         }
-    }
+    };
+    row.baseline = baseline;
     if !matches(&row.baseline, e, e.baseline) {
         row.decide(
             Verdict::Inconclusive,
@@ -53,14 +93,15 @@ async fn execute(
         );
         return Ok(());
     }
+    if !confirmed {
+        row.decide(
+            Verdict::Inconclusive,
+            "Baseline did not confirm healthy upstream traffic. No fault applied.",
+        );
+        return Ok(());
+    }
     row.cleared = Some(false);
-    let traces = if e.correlate {
-        (0..e.requests)
-            .map(|_| uuid::Uuid::new_v4().to_string())
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
+    let traces = traces(e);
     let lease = agent
         .activate_with_traces(&e.fault, 10_000, &traces)
         .await?;
@@ -88,9 +129,9 @@ async fn execute(
     row.cleared = Some(true);
     let _spinner = progress("Recovery");
     let cancelled = interrupt_result.is_some();
-    if let Some(signal) = interrupt_result {
+    let (recovery, confirmed) = if let Some(signal) = interrupt_result {
         signal.map_err(|e| format!("Listening for Ctrl+C: {e}"))?;
-        row.recovery = workload::measure(client, target, e).await;
+        healthy_phase(agent, client, target, e, mode.proxy).await?
     } else {
         tokio::select! {
             biased;
@@ -99,13 +140,19 @@ async fn execute(
                 row.decide(Verdict::Aborted, "Interrupted after clearing the lease");
                 return Ok(());
             }
-            samples = workload::measure(client, target, e) => row.recovery = samples,
+            samples = healthy_phase(agent,client,target,e,mode.proxy) => samples?,
         }
-    }
+    };
+    row.recovery = recovery;
     let (active, hits) = observed?;
     row.hits = hits;
     if cancelled {
         row.decide(Verdict::Aborted, "Interrupted. Lease cleared.");
+    } else if !confirmed {
+        row.decide(
+            Verdict::Error,
+            "Healthy upstream traffic did not resume after cleanup",
+        );
     } else if active != lease {
         row.decide(Verdict::Inconclusive, "Lease expired before observation");
     } else {
@@ -127,11 +174,46 @@ async fn execute(
     Ok(())
 }
 
+#[derive(Copy, Clone)]
+struct Mode {
+    pretty: bool,
+    proxy: bool,
+}
+
 pub async fn run(
     agent: &mut AgentClient,
     plan: &Plan,
     pretty: bool,
 ) -> Result<Vec<ResultRow>, String> {
+    run_mode(
+        agent,
+        plan,
+        Mode {
+            pretty,
+            proxy: false,
+        },
+    )
+    .await
+}
+
+pub async fn run_proxy(agent: &mut AgentClient, plan: &Plan) -> Result<Vec<ResultRow>, String> {
+    run_mode(
+        agent,
+        plan,
+        Mode {
+            pretty: false,
+            proxy: true,
+        },
+    )
+    .await
+}
+
+async fn run_mode(
+    agent: &mut AgentClient,
+    plan: &Plan,
+    mode: Mode,
+) -> Result<Vec<ResultRow>, String> {
+    let pretty = mode.pretty;
     // Keep the signal subscription alive while activation and cleanup RPCs finish.
     let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
     tokio::select! {
@@ -165,7 +247,7 @@ pub async fn run(
             &plan.target_for(e),
             e,
             &mut row,
-            pretty,
+            mode,
             interrupt.as_mut(),
         )
         .await

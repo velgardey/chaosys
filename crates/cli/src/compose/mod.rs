@@ -1,0 +1,194 @@
+//! Host project files stay outside the worker. Only the validated plan travels over stdin.
+#[cfg(unix)]
+mod docker;
+
+#[cfg(not(unix))]
+mod docker {
+    pub async fn execute(
+        _: &chaosys_core::compose::Prepared,
+        _: &super::Plan,
+        _: bool,
+        _: bool,
+    ) -> Result<serde_json::Value, String> {
+        Err("Compose execution requires Linux".into())
+    }
+}
+
+use crate::{check, engine, run_report::Report, session::Session, ui, workflow};
+use chaosys_core::{
+    compose, discovery,
+    plan::{self, Plan},
+    verification::ResultRow,
+};
+use serde_json::json;
+use std::{io::Read, path::Path, time::Duration};
+
+fn draft(dir: &Path) -> Result<Plan, String> {
+    let port = compose::detect(dir)?;
+    let inventory = discovery::discover(dir)?;
+    let mut plan = plan::simulator();
+    let route = match inventory.routes.as_slice() {
+        [only] if !inventory.incomplete_routes && !only.contains(['{', '}']) => only,
+        _ => "/",
+    };
+    plan.target = format!("http://127.0.0.1:{port}{route}");
+    for experiment in &mut plan.experiments {
+        experiment.during = 200;
+    }
+    plan::create(dir, &plan)?;
+    Ok(plan)
+}
+
+pub async fn dispatch(action: &str, json: bool) -> Result<u8, String> {
+    let dir = Path::new(".");
+    if !json {
+        ui::banner("Isolated Compose");
+    }
+    if action == "init" {
+        let plan = draft(dir)?;
+        if json {
+            println!("{}", json!({"plan":plan}));
+        } else {
+            ui::step("Created", "chaosys.yaml");
+            workflow::list_plan(&plan);
+            ui::step(
+                "Review",
+                "Set expected statuses and a safe GET path before compose doctor.",
+            );
+            ui::step(
+                "Readiness",
+                "Add field, value and trace forwarding for compose check.",
+            );
+        }
+        return Ok(0);
+    }
+    if !matches!(action, "plan" | "doctor" | "run" | "check") {
+        return Err("Use chaosys compose init, plan, doctor, run or check".into());
+    }
+    let plan = plan::load(&dir.join("chaosys.yaml"))?;
+    let port = reqwest::Url::parse(&plan.target)
+        .ok()
+        .and_then(|u| u.port_or_known_default())
+        .ok_or("Invalid target port")?;
+    let prepared = compose::prepare(dir, port)?;
+    if !json {
+        ui::step(
+            "Route",
+            &format!("{} → proxy → {}", prepared.app, prepared.dependency),
+        );
+        ui::step(
+            "Override",
+            &format!("{} → http://127.0.0.1:47112", prepared.variable),
+        );
+    }
+    if action == "plan" {
+        if json {
+            println!(
+                "{}",
+                json!({"app":prepared.app,"dependency":prepared.dependency,
+                "variable":prepared.variable,"upstream":prepared.upstream,"plan":plan,
+                "internal_network":true,"published_ports":[]})
+            );
+        } else {
+            workflow::list_plan(&plan);
+            ui::step(
+                "Isolation",
+                "Private network, no published ports or host mounts",
+            );
+        }
+        return Ok(0);
+    }
+    let inventory = discovery::discover(dir)?;
+    let output = docker::execute(&prepared, &plan, action == "doctor", json).await?;
+    if action == "doctor" {
+        if output["ready"] != true {
+            return Err("Worker did not verify readiness".into());
+        }
+        if json {
+            println!("{output}");
+        } else {
+            ui::outcome(
+                true,
+                "Ready",
+                "Application baseline and upstream GET verified",
+            );
+        }
+        return Ok(0);
+    }
+    let rows: Vec<ResultRow> =
+        serde_json::from_value(output).map_err(|_| "Invalid worker observations")?;
+    if rows.is_empty()
+        || rows.len() > plan.experiments.len()
+        || rows
+            .iter()
+            .zip(&plan.experiments)
+            .any(|(r, e)| r.id != e.id || r.fault != e.fault)
+    {
+        return Err("Unexpected worker observations".into());
+    }
+    if !json {
+        for row in &rows {
+            engine::display(row);
+        }
+    }
+    if action == "check" {
+        return check::finish(plan, inventory, rows, json, Some(&prepared.upstream));
+    }
+    let report = Report {
+        planned: plan.experiments.len(),
+        target: plan.target,
+        results: rows,
+    };
+    report.save()?;
+    Ok(report.render(json, false))
+}
+
+/// Run inside the app network namespace. Revalidate inputs at the process boundary.
+pub async fn worker(upstream: &str) -> Result<u8, String> {
+    let mut input = Vec::new();
+    std::io::stdin()
+        .take(1024 * 1024 + 1)
+        .read_to_end(&mut input)
+        .map_err(|_| "Cannot read worker input")?;
+    if input.len() > 1024 * 1024 {
+        return Err("Worker input too large".into());
+    }
+    let (doctor, plan): (bool, Plan) =
+        serde_json::from_slice(&input).map_err(|_| "Invalid worker input")?;
+    plan::validate(&plan)?;
+    let mut session = Session::private(Some(upstream)).await?;
+    let result = async {
+        wait_for_listeners(&plan, upstream).await?;
+        if doctor {
+            workflow::doctor(&mut session, &plan, true).await
+        } else {
+            Ok(json!(engine::run_proxy(&mut session.client, &plan).await?))
+        }
+    }
+    .await;
+    session.close().await?;
+    println!("{}", result?);
+    Ok(0)
+}
+
+// Probe TCP readiness without sending extra application requests.
+async fn wait_for_listeners(plan: &Plan, upstream: &str) -> Result<(), String> {
+    let app = plan
+        .target
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .ok_or("Invalid app")?;
+    let dependency = upstream
+        .strip_prefix("http://")
+        .ok_or("Invalid dependency")?;
+    tokio::time::timeout(Duration::from_secs(12), async {
+        for address in [dependency, app] {
+            while tokio::net::TcpStream::connect(address).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    })
+    .await
+    .map_err(|_| "App or dependency did not listen within 12 seconds".into())
+}

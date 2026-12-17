@@ -63,6 +63,11 @@ pub fn help() {
 
   {accent}Project{reset}
     discover      Inventory local Compose and OpenAPI files
+    compose init  Draft a plan for an isolated HTTP service pair
+    compose plan  Preview dependency routing without starting Docker
+    compose doctor  Validate isolation, Docker and local images
+    compose run   Run exploratory tests inside a disposable project
+    compose check  Evaluate readiness and archive evidence on the host
     check         Evaluate application readiness and save evidence
     report [UUID] Read a saved readiness report
     compare UUID  Compare a previous check to the latest
@@ -76,7 +81,10 @@ pub fn help() {
   {accent}Tools{reset}
     agent         Serve a local dependency using CHAOSYS_TOKEN
     suggest       Rank planned experiments through optional AI
+    demo shop [faulty|fixed]   Compare order, inventory and payment evidence
+    demo dependencies  Exercise PostgreSQL contention and Redis stale reads
     demo payments Test the running payment fixtures
+    verify invariants FILE  Check JSON facts from stdin against a YAML policy
     verify incidents   Evaluate lab measurements from stdin
 
   Append {muted}--json{reset} for structured output. Set NO_COLOR for plain text.

@@ -97,3 +97,21 @@ service-specific tools out of the Rust verifier.
 - [Payment verification](crates/core/src/payments.rs) checks provider records independently of the demo transport. Keep application-specific invariants out of general fault definitions.
 
 See the [initial engineering review](docs/code-review.md) for remaining risks and suggested expansion tests.
+
+## Isolated Compose execution
+
+The static [planner](crates/core/src/compose.rs) constructs a fresh document from an allowlist. The original file is never submitted to Docker. The [host runner](crates/cli/src/compose/docker.rs) validates the generated document, checks local images, creates a unique project and starts a worker in the application's network namespace. The worker reads the plan from stdin and revalidates it before starting the private agent. Only the host can invoke Docker, read external evidence or archive reports.
+
+The agent proxies GETs to one fixed service origin. It records the last 64 distinct successful unfaulted request IDs separately from the active lease's fault hits. For correlated plans the engine requires each healthy sample to have reached the upstream. A late response from the delay experiment cannot satisfy recovery. An application without trace forwarding can still use exploratory runs with aggregate evidence.
+
+[Shopify Toxiproxy](https://github.com/Shopify/toxiproxy#toxics) offers TCP latency, timeouts and resets through a separate control API. It is a candidate for future protocol-independent connection tests. The initial HTTP path uses the existing agent because it needs HTTP status injection, per-request correlation and the existing expiry mechanism. No Toxiproxy service is required.
+
+## Checkout lab and business rules
+
+The [Docker runner](crates/cli/src/docker.rs) owns process timeouts, local socket selection, signals and teardown for both the HTTP Compose workflow and the [dependency lab](crates/cli/src/lab). Each workflow generates its own project document. The lab runs fixed commands inside disposable services. This avoids distributing database credentials and limits the supported topology to the bundled fixture.
+
+The lab brackets each workload with dependency probes. The PostgreSQL adapter confirms row contention with NOWAIT and verifies recovery with a rolled-back write. The Redis adapter uses a temporary cache entry, checks its TTL and falls back to the authoritative SQL price on a miss. Both adapters attempt cleanup even when the workload fails. A missing fault or incomplete recovery invalidates the experiment.
+
+The [shop scenario](crates/cli/src/lab/shop.rs) selects checkouts and controls. Its [observer](crates/cli/src/lab/shop/evidence.rs) compares receipts with SQL and provider records, accounts for cumulative totals and measures inventory changes across orders. The [core evaluator](crates/core/src/invariants.rs) only compares integer facts with declared rules. The same evaluator accepts external facts through the offline CLI. Keeping acquisition separate lets applications own their read permissions while making decisions reproducible from the same facts and policy.
+
+A single-mode verdict describes business outcomes. The paired verdict tests whether the fixture reproduced specific failures and verified their repairs. Neither contributes automatically to an application's readiness report.

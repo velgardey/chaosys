@@ -1,6 +1,18 @@
 # Chaosys
 
-Test what a backend returns when a dependency fails. A Rust CLI records a baseline, activates a short fault in a local simulator, repeats the request, then clears the fault and checks recovery.
+Test what a backend returns when a dependency fails. The Rust CLI records a baseline, applies a short fault, repeats the request, clears the fault and verifies recovery. Choose the standalone simulator or an isolated Compose project with a real HTTP upstream.
+
+## See a checkout fail even when HTTP looks right
+
+Run `./shop-demo.sh` on Linux with Rust 1.91.1, Docker Engine and Compose v2. The CLI runs a faulty checkout and a corrected checkout against real PostgreSQL and Redis with a synthetic payment provider. It catches orphan charges, stale prices and duplicate payments by comparing HTTP receipts with orders, inventory and the provider ledger.
+
+A paired PASS means the demonstration detected all three defects and verified the corrected example. Use `./shop-demo.sh fixed --json` to gate only the corrected flow. See the [shop guide](docs/shop.md) for the expected evidence, limitations and offline verification of your own business rules.
+
+## Try the Compose demo
+
+On Linux with Rust, Docker Engine, Compose v2 and Python 3, run `./compose-demo.sh`. This builds a two-service catalog and pricing example. The CLI detects missing prices behind HTTP 200 responses, verifies a corrected fallback, and compares the two runs.
+
+See the [Compose guide](docs/compose.md) for supported project files and the [Linux packaging guide](docs/install.md) for a standalone CLI archive.
 
 ## First run
 

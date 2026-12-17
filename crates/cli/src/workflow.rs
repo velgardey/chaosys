@@ -19,7 +19,7 @@ fn project() -> Result<Plan, String> {
     plan::load(path)
 }
 
-fn list_plan(plan: &Plan) {
+pub(crate) fn list_plan(plan: &Plan) {
     ui::step("GET", &plan.target);
     for e in &plan.experiments {
         ui::step(
@@ -47,13 +47,23 @@ fn list_plan(plan: &Plan) {
     }
 }
 
-async fn doctor(session: &mut Session, plan: &Plan) -> Result<Value, String> {
+pub(crate) async fn doctor(
+    session: &mut Session,
+    plan: &Plan,
+    proxy: bool,
+) -> Result<Value, String> {
     let caps = engine::preflight(&mut session.client, plan).await?;
     let client = workload::client()?;
     let mut probe = plan.experiments[0].clone();
     probe.requests = 1;
     let target = plan.target_for(&probe);
-    let sample = workload::measure(&client, &target, &probe).await;
+    let (sample, confirmed) =
+        engine::healthy_phase(&mut session.client, &client, &target, &probe, proxy).await?;
+    if !confirmed {
+        return Err(
+            "No healthy upstream GET confirmed. Check routing and trace forwarding.".into(),
+        );
+    }
     if !matches(&sample, &probe, probe.baseline) {
         return Err(
             "First baseline failed. Check target, expected HTTP status and JSON assertion.".into(),
@@ -161,7 +171,7 @@ pub async fn dispatch(args: &[&str], json: bool) -> Result<u8, String> {
                 Session::open(lab).await?
             };
             if args[0] == "doctor" {
-                let health = doctor(&mut session, &plan).await;
+                let health = doctor(&mut session, &plan, false).await;
                 session.close().await?;
                 let health = health?;
                 if !json {

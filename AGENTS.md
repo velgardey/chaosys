@@ -16,9 +16,12 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 python3 scripts/check-terminal.py
 ./workflow.sh
+./scripts/check-compose.sh
+python3 scripts/check-compose-interrupt.py
 node --test examples/payments/demo.test.ts
 ./demo.sh
 ./incidents.sh --json
+python3 scripts/check-shop.py
 ```
 
 The shell runners exercise disposable Compose projects. Keep lab fixtures scoped to their own project and preserve offline verification.

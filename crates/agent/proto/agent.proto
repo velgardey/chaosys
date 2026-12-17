@@ -23,5 +23,7 @@ message StatusResponse {
   string lease = 1;
   uint64 hit_count = 2;
   uint64 correlated_count = 3;
+  uint64 forwarded_count = 4;
+  repeated string forwarded_traces = 5;
 }
 message ClearRequest { string lease = 1; }

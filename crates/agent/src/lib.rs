@@ -4,8 +4,10 @@ mod client;
 mod tests;
 
 use axum::{
+    body::Body,
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode, Uri},
+    response::IntoResponse,
     routing::get,
     Router,
 };
@@ -17,6 +19,7 @@ use rpc::{
 };
 use serde::Serialize;
 use std::{
+    collections::VecDeque,
     fmt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -36,6 +39,7 @@ const DEPENDENCY_ADDR: &str = "127.0.0.1:47112";
 pub const TRACE_HEADER: &str = "x-chaosys-trace";
 const TOKEN_HEADER: &str = "x-chaosys-token";
 const MAX_DURATION_MS: u64 = 10_000;
+const MAX_FORWARDED_TRACES: usize = 64;
 
 fn load_token() -> Result<AsciiMetadataValue, String> {
     let token = std::env::var("CHAOSYS_TOKEN")
@@ -67,10 +71,37 @@ struct Lease {
 struct Dependency {
     active: Option<Lease>,
     hit_count: u64,
+    forwarded_count: u64,
+    forwarded_traces: VecDeque<String>,
     journal: PathBuf,
 }
 
 impl Dependency {
+    fn record_forward(&mut self, headers: &HeaderMap) {
+        self.forwarded_count = self.forwarded_count.saturating_add(1);
+        let mut traces = headers.get_all(TRACE_HEADER).iter();
+        if let (Some(trace), None) = (traces.next(), traces.next()) {
+            if let Some(trace) = trace
+                .to_str()
+                .ok()
+                .and_then(|value| uuid::Uuid::try_parse(value).ok())
+            {
+                let trace = trace.to_string();
+                if let Some(index) = self
+                    .forwarded_traces
+                    .iter()
+                    .position(|value| value == &trace)
+                {
+                    self.forwarded_traces.remove(index);
+                }
+                if self.forwarded_traces.len() == MAX_FORWARDED_TRACES {
+                    self.forwarded_traces.pop_front();
+                }
+                self.forwarded_traces.push_back(trace);
+            }
+        }
+    }
+
     fn expire(&mut self) {
         if self
             .active
@@ -198,6 +229,8 @@ impl Control for Service {
                 .map(|lease| lease.id.clone())
                 .unwrap_or_default(),
             hit_count: state.hit_count,
+            forwarded_count: state.forwarded_count,
+            forwarded_traces: state.forwarded_traces.iter().cloned().collect(),
             correlated_count: state
                 .active
                 .as_ref()
@@ -224,30 +257,7 @@ async fn dependency(
     State(service): State<Service>,
     headers: HeaderMap,
 ) -> (StatusCode, &'static str) {
-    let fault = {
-        let mut state = service.0.lock().await;
-        state.expire();
-        if let Some(lease) = &mut state.active {
-            // Consume a matching trace once, even when an application retries.
-            let mut values = headers.get_all(TRACE_HEADER).iter();
-            if let (Some(value), None) = (values.next(), values.next()) {
-                if let Some(index) = lease
-                    .pending_traces
-                    .iter()
-                    .position(|trace| trace.as_bytes() == value.as_bytes())
-                {
-                    lease.pending_traces.swap_remove(index);
-                    lease.correlated_count += 1;
-                }
-            }
-            let fault = lease.fault;
-            state.hit_count = state.hit_count.saturating_add(1);
-            Some(fault)
-        } else {
-            None
-        }
-    };
-    match fault {
+    match request_fault(&service, &headers).await {
         Some(Effect::Respond(status)) => (
             StatusCode::from_u16(status).expect("catalog HTTP status"),
             "simulated dependency fault",
@@ -258,6 +268,146 @@ async fn dependency(
         }
         None => (StatusCode::OK, "healthy"),
     }
+}
+
+async fn request_fault(service: &Service, headers: &HeaderMap) -> Option<Effect> {
+    let mut state = service.0.lock().await;
+    state.expire();
+    if let Some(lease) = &mut state.active {
+        // Consume a matching trace once, even when an application retries.
+        let mut values = headers.get_all(TRACE_HEADER).iter();
+        if let (Some(value), None) = (values.next(), values.next()) {
+            if let Some(index) = lease
+                .pending_traces
+                .iter()
+                .position(|trace| trace.as_bytes() == value.as_bytes())
+            {
+                lease.pending_traces.swap_remove(index);
+                lease.correlated_count += 1;
+            }
+        }
+        let fault = lease.fault;
+        state.hit_count = state.hit_count.saturating_add(1);
+        Some(fault)
+    } else {
+        None
+    }
+}
+
+const MAX_UPSTREAM_BODY: usize = 1024 * 1024;
+const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Clone)]
+struct Upstream {
+    origin: String,
+    client: reqwest::Client,
+}
+
+impl Upstream {
+    fn new(origin: &str) -> Result<Self, String> {
+        let invalid = || {
+            "upstream must be http://SERVICE:PORT with a single DNS label and nonzero port"
+                .to_owned()
+        };
+        let (host, port) = origin
+            .strip_prefix("http://")
+            .and_then(|authority| authority.split_once(':'))
+            .ok_or_else(invalid)?;
+        if host.is_empty()
+            || host.len() > 63
+            || host.starts_with('-')
+            || host.ends_with('-')
+            || !host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            || !port.bytes().all(|byte| byte.is_ascii_digit())
+            || !port.parse::<u16>().is_ok_and(|value| value != 0)
+        {
+            return Err(invalid());
+        }
+        let url = reqwest::Url::parse(origin).map_err(|_| invalid())?;
+        if !url
+            .domain()
+            .is_some_and(|domain| domain.eq_ignore_ascii_case(host))
+        {
+            return Err(invalid());
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(UPSTREAM_TIMEOUT)
+            .build()
+            .map_err(to_string)?;
+        Ok(Self {
+            origin: origin.to_owned(),
+            client,
+        })
+    }
+
+    async fn forward(&self, uri: Uri) -> Result<axum::response::Response, ()> {
+        let path = uri.path_and_query().ok_or(())?.as_str();
+        if !path.starts_with('/') {
+            return Err(());
+        }
+        let mut upstream = self
+            .client
+            .get(format!("{}{path}", self.origin))
+            .send()
+            .await
+            .map_err(|_| ())?;
+        if upstream
+            .content_length()
+            .is_some_and(|length| length > MAX_UPSTREAM_BODY as u64)
+        {
+            return Err(());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = upstream.chunk().await.map_err(|_| ())? {
+            if chunk.len() > MAX_UPSTREAM_BODY - body.len() {
+                return Err(());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let mut response = axum::response::Response::new(Body::from(body));
+        *response.status_mut() = upstream.status();
+        if let Some(value) = upstream.headers().get(header::CONTENT_TYPE) {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, value.clone());
+        }
+        Ok(response)
+    }
+}
+
+async fn passthrough(
+    State((service, upstream)): State<(Service, Upstream)>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    if method != Method::GET {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    let fault = request_fault(&service, &headers).await;
+    match fault {
+        Some(Effect::Respond(status)) => {
+            return (
+                StatusCode::from_u16(status).expect("catalog HTTP status"),
+                "simulated dependency fault",
+            )
+                .into_response()
+        }
+        Some(Effect::DelayMs(ms)) => tokio::time::sleep(Duration::from_millis(ms)).await,
+        None => (),
+    }
+    let response = upstream
+        .forward(uri)
+        .await
+        .unwrap_or_else(|()| (StatusCode::BAD_GATEWAY, "upstream request failed").into_response());
+    if fault.is_none() && response.status().is_success() {
+        service.0.lock().await.record_forward(&headers);
+    }
+    response
 }
 
 #[derive(Clone)]
@@ -281,11 +431,33 @@ fn reconcile(journal: PathBuf) -> std::io::Result<Service> {
     Ok(Service(Arc::new(Mutex::new(Dependency {
         active: None,
         hit_count: 0,
+        forwarded_count: 0,
+        forwarded_traces: VecDeque::new(),
         journal,
     }))))
 }
 
 pub async fn serve() -> Result<(), String> {
+    serve_inner(None).await
+}
+
+/// Serve the agent with GET requests forwarded to a trusted local service origin.
+pub async fn serve_with_upstream(upstream: &str) -> Result<(), String> {
+    serve_inner(Some(Upstream::new(upstream)?)).await
+}
+
+fn dependency_router(service: Service, upstream: Option<Upstream>) -> Router {
+    match upstream {
+        Some(upstream) => Router::new()
+            .fallback(get(passthrough))
+            .with_state((service, upstream)),
+        None => Router::new()
+            .route("/", get(dependency))
+            .with_state(service),
+    }
+}
+
+async fn serve_inner(upstream: Option<Upstream>) -> Result<(), String> {
     let token = load_token()?;
     let control = TcpListener::bind(CONTROL_ADDR).await.map_err(to_string)?;
     let http = TcpListener::bind(DEPENDENCY_ADDR)
@@ -297,9 +469,7 @@ pub async fn serve() -> Result<(), String> {
             .join(".chaosys-agent.json"),
     )
     .map_err(to_string)?;
-    let router = Router::new()
-        .route("/", get(dependency))
-        .with_state(service.clone());
+    let router = dependency_router(service.clone(), upstream);
     let grpc = ControlServer::with_interceptor(service, Auth(token));
     let server = tonic::transport::Server::builder().add_service(grpc);
     tokio::try_join!(

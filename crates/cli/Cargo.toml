@@ -7,10 +7,13 @@ rust-version.workspace = true
 [dependencies]
 chaosys-core = { path = "../core" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
-tokio = { version = "1", features = ["macros", "rt", "time", "signal", "process"] }
+tokio = { version = "1", features = ["macros", "rt", "time", "signal", "process", "io-util", "net"] }
 serde_json = "1"
 chaosys-agent = { path = "../agent" }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }

@@ -1,9 +1,15 @@
 mod archive;
 mod check;
+mod compose;
+#[cfg(unix)]
+mod docker;
 mod engine;
 mod history;
 mod html;
 mod incidents;
+mod invariants;
+#[cfg(unix)]
+mod lab;
 mod payments;
 mod run_report;
 mod session;
@@ -27,16 +33,29 @@ async fn main() -> ExitCode {
             ui::help();
             return ExitCode::SUCCESS;
         }
+        #[cfg(unix)]
+        ["demo", "dependencies"] => lab::dependencies(json).await,
+        #[cfg(unix)]
+        ["demo", "shop"] | ["demo", "shop", _] => {
+            lab::shop::demo(words.get(2).copied(), json).await
+        }
+        ["verify", "invariants", path] => invariants::verify(path, json),
         ["verify", "incidents"] => return incidents::verify(json),
         ["demo", "payments"] => return payments::demo(json).await,
+        ["compose", action] => compose::dispatch(action, json).await,
+        ["__compose-worker-v1", upstream] => compose::worker(upstream).await,
         // The parent holds the only writer. Even SIGKILL of the CLI closes
         // this pipe, so an orphan cannot keep the simulator ports occupied.
-        ["__private-agent"] => {
+        ["__private-agent"] | ["__private-agent", _] => {
             std::thread::spawn(|| {
                 let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
                 std::process::exit(0);
             });
-            chaosys_agent::serve().await.map(|_| 0)
+            match words.get(1) {
+                Some(upstream) => chaosys_agent::serve_with_upstream(upstream).await,
+                None => chaosys_agent::serve().await,
+            }
+            .map(|_| 0)
         }
         ["agent"] => {
             if !json {

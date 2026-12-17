@@ -81,7 +81,7 @@ impl Report {
             && self.results.iter().all(|r| ids.insert(&r.row.id))
             && self.verdict == self.gate.verdict()
             && (self.verdict != Verdict::Pass
-                || (self.scope == "application"
+                || (matches!(self.scope.as_str(), "application" | "compose")
                     && self.results.len() == self.planned
                     && self.results.iter().all(Observation::complete_pass)
                     && self.imports.iter().all(|i| {

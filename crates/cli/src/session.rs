@@ -22,14 +22,18 @@ impl Session {
                 _dir: None,
             });
         }
+        Self::private(None).await
+    }
+
+    pub async fn private(upstream: Option<&str>) -> Result<Self, String> {
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let token = uuid::Uuid::new_v4().to_string();
         let mut command = Command::new(env::current_exe().map_err(|e| e.to_string())?);
         // Ctrl+C belongs to the controller until it finishes clearing the lease.
         #[cfg(unix)]
         command.process_group(0);
+        command.arg("__private-agent").args(upstream);
         let mut child = command
-            .arg("__private-agent")
             .env_clear()
             .env("CHAOSYS_TOKEN", &token)
             .current_dir(dir.path())

@@ -1,0 +1,9 @@
+version: 1
+invariants:
+  - {id: exactly-once, field: charge_count, op: eq, value: 1}
+  - {id: correct-charge, field: charged_cents, op: eq, value: 10000}
+  - {id: one-order, field: order_count, op: eq, value: 1}
+  - {id: correct-order-price, field: ordered_cents, op: eq, value: 10000}
+  - {id: correct-receipt, field: receipt_cents, op: eq, value: 10000}
+  - {id: one-unit, field: units_sold, op: eq, value: 1}
+  - {id: available-stock, field: stock, op: gte, value: 0}

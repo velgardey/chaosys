@@ -1,0 +1,5 @@
+version: 1
+invariants:
+  - {id: no-orphan-charge, field: charge_count, op: eq, value: 0}
+  - {id: no-order, field: order_count, op: eq, value: 0}
+  - {id: no-stock-change, field: units_sold, op: eq, value: 0}

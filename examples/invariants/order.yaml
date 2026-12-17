@@ -1,0 +1,5 @@
+version: 1
+invariants:
+  - {id: exactly-once, field: charge_count, op: eq, value: 1}
+  - {id: correct-price, field: charged_cents, op: eq, value: 10000}
+  - {id: stock-nonnegative, field: stock, op: gte, value: 0}

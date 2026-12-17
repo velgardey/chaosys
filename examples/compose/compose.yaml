@@ -1,0 +1,11 @@
+services:
+  catalog:
+    image: chaosys-example-catalog:local
+    expose: ['48080']
+    environment:
+      PRICING_URL: http://pricing:48081
+      FALLBACK: 'off'
+    depends_on: [pricing]
+  pricing:
+    image: chaosys-example-pricing:local
+    expose: ['48081']

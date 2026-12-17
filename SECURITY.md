@@ -38,3 +38,19 @@ Only `suggest` sends data to the configured model service. Configure an HTTPS en
 `check` writes reports and a latest pointer under `.chaosys/runs`. Reports contain plan-derived paths, inventory, results and evidence filenames and digests. Protect this directory as project metadata. Imported k6 and JUnit files are local inputs, limited in size and age, and are not proof of provenance or independent execution. Review their source before relying on a verdict. Correlation requires application propagation and does not eliminate ambiguity from retries or other traffic. Static discovery and configured checks do not establish complete coverage.
 
 Treat the project directory and reports as trusted local inputs. Readiness history checks the report schema and rejects internally inconsistent passes. Anyone who can edit a report can still replace its evidence. Keep the original plan, build identity and reports together in access-controlled CI storage when provenance matters. Use the exit status of the live check for gating.
+
+## Isolated Compose runner
+
+Use trusted local images, a private project directory and a disposable Linux Docker daemon. The runner explicitly selects `/var/run/docker.sock` and ignores the current Docker context and environment. The generated project uses an internal bridge with an isolated IPv4 gateway, drops container capabilities, disallows privilege escalation and publishes no ports. The worker shares the app's loopback namespace. Docker isolation does not make untrusted images safe. Image defaults can still run code or declare anonymous volumes.
+
+Only use synthetic environment values. The planner rejects common credential and runtime variable names but cannot recognize every secret. Values enter the temporary configuration and Docker container metadata. Never pass production credentials, customer data or sensitive query strings. The GET proxy strips request headers before forwarding and does not support authentication.
+
+On ordinary failure, Ctrl+C or SIGTERM, the host attempts project-scoped teardown including anonymous volumes. Cleanup failure returns exit 2. SIGKILL, host failure or a disconnected daemon can leave resources behind. Identify the exact `chaosys-test-<uuid>` project from terminal output or Docker labels, inspect the resources and remove only that project's containers, networks and volumes. Do not use a global prune operation.
+
+## Checkout lab and offline policies
+
+The shop script builds trusted local sources and may download dependencies. It uses the local Docker socket. The generated database lab uses an internal network without published ports. PostgreSQL trusts connections from the fixture network and Redis has no password. The database containers use their image defaults for startup permissions. Never attach other services or load sensitive data. The CLI accepts no database URL, user SQL or executable policy hooks.
+
+A PostgreSQL session holds the lock for roughly 15 seconds and Redis expires the stale entry after 15 seconds even if the CLI disappears. Expiry does not remove the project or reverse application writes. Follow the project-specific cleanup instructions above after a hard interruption.
+
+Offline invariant reports include rule names, field names and observed values. Use synthetic or sanitized facts from a trusted source. A policy PASS cannot authenticate a report or its producer.

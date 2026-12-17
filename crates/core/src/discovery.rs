@@ -19,11 +19,20 @@ const MAX_BYTES: u64 = 256 * 1024;
 #[derive(Debug, Default, Serialize)]
 pub struct Inventory {
     pub services: Vec<Service>,
+    pub connections: Vec<Connection>,
     pub routes: Vec<String>,
     /// True if the selected specification is absent, unsupported, partial
     /// or supplies no inline GET operations to check.
     pub incomplete_routes: bool,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Connection {
+    pub source: String,
+    pub target: String,
+    pub environment: String,
+    pub protocol: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -44,6 +53,7 @@ struct Compose {
 #[derive(Deserialize)]
 struct Definition {
     image: Option<String>,
+    environment: Option<serde_yaml::Value>,
     depends_on: Option<Dependencies>,
     #[serde(rename = "<<")]
     merge: Option<IgnoredAny>,
@@ -161,6 +171,12 @@ fn static_name(s: &str) -> bool {
 impl Inventory {
     fn compose(&mut self, project: Compose) {
         let mut incomplete = project.include.is_some();
+        let names: std::collections::BTreeSet<_> = project
+            .services
+            .keys()
+            .filter(|n| static_name(n))
+            .cloned()
+            .collect();
         for (name, service) in project.services {
             if !static_name(&name) {
                 incomplete = true;
@@ -181,12 +197,62 @@ impl Inventory {
             });
             dependencies.sort();
             dependencies.dedup();
+            let entries: Vec<(String, String)> = match service.environment {
+                Some(serde_yaml::Value::Mapping(map)) => map
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k.as_str()?.to_owned(), v.as_str()?.to_owned())))
+                    .collect(),
+                Some(serde_yaml::Value::Sequence(list)) => list
+                    .into_iter()
+                    .filter_map(|v| {
+                        let s = v.as_str()?;
+                        let (k, v) = s.split_once('=')?;
+                        Some((k.to_owned(), v.to_owned()))
+                    })
+                    .collect(),
+                _ => vec![],
+            };
+            for (key, value) in entries {
+                if key.is_empty()
+                    || !key
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+                    || value.contains('$')
+                {
+                    continue;
+                }
+                let parsed = ["http", "https", "redis", "postgres", "postgresql"]
+                    .into_iter()
+                    .find_map(|scheme| {
+                        let rest = value.strip_prefix(&format!("{scheme}://"))?;
+                        let authority = rest.split(['/', '?', '#']).next()?;
+                        let host = authority.rsplit('@').next()?.split(':').next()?;
+                        Some((host, scheme))
+                    })
+                    .or_else(|| {
+                        if key.ends_with("_HOST") {
+                            Some((value.as_str(), "host"))
+                        } else {
+                            None
+                        }
+                    });
+                if let Some((target, protocol)) = parsed.filter(|(host, _)| names.contains(*host)) {
+                    self.connections.push(Connection {
+                        source: name.clone(),
+                        target: target.into(),
+                        environment: key,
+                        protocol: protocol.into(),
+                    });
+                }
+            }
             self.services.push(Service {
                 name,
                 kind: kind(service.image.as_deref()).into(),
                 dependencies,
             });
         }
+        self.connections.sort();
+        self.connections.dedup();
         if incomplete {
             self.warnings.push("Compose inventory is partial. Includes, merges, extends and dynamic values are ignored.".into());
         }
@@ -296,6 +362,37 @@ services:
                 .unwrap()
                 .contains("sensitive")
         );
+    }
+
+    #[test]
+    fn connections_are_static_and_redacted() {
+        let mut inventory = Inventory::default();
+        inventory.compose(
+            serde_yaml::from_str(
+                r#"
+services:
+  api:
+    environment:
+      DATABASE_URL: postgres://user:secret@db:5432/app
+      CACHE_HOST: cache
+      EXTERNAL: https://example.com/path
+      DYNAMIC: redis://${CACHE_HOST}
+  worker:
+    environment:
+      - CACHE_URL=redis://cache:6379
+      - API_URL=http://api:8080
+  db: {image: postgres}
+  cache: {image: redis}
+"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(inventory.connections.len(), 4);
+        let serialized = serde_json::to_string(&inventory).unwrap();
+        for secret in ["secret", "user", "6379", "example.com", "${CACHE_HOST}"] {
+            assert!(!serialized.contains(secret));
+        }
+        assert_eq!(inventory.connections[0].target, "cache");
     }
 
     #[test]

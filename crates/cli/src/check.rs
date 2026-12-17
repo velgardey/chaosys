@@ -84,6 +84,12 @@ pub fn discover(json: bool) -> Result<u8, String> {
                 &format!("{}  {}", service.kind, service.dependencies.join(", ")),
             );
         }
+        for connection in inventory.connections {
+            ui::step(
+                &format!("{} → {}", connection.source, connection.target),
+                &format!("{}  {}", connection.protocol, connection.environment),
+            );
+        }
         for route in inventory.routes {
             ui::step("GET", &route);
         }
@@ -96,14 +102,28 @@ pub fn discover(json: bool) -> Result<u8, String> {
 
 pub async fn check(plan: Plan, json: bool) -> Result<u8, String> {
     let inventory = discovery::discover(Path::new("."))?;
-    let plan_hash = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&plan).map_err(|e| e.to_string())?)
-    );
+
     let mut session = Session::open(false).await?;
     let tests = engine::run(&mut session.client, &plan, !json).await;
     session.close().await?;
-    let rows = tests?;
+    finish(plan, inventory, tests?, json, None)
+}
+
+/// Compose and native execution share the same gate and host-side evidence policy.
+pub fn finish(
+    plan: Plan,
+    inventory: discovery::Inventory,
+    rows: Vec<chaosys_core::verification::ResultRow>,
+    json: bool,
+    upstream: Option<&str>,
+) -> Result<u8, String> {
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&plan).map_err(|e| e.to_string())?);
+    if let Some(origin) = upstream {
+        digest.update(b"\0compose\0");
+        digest.update(origin);
+    }
+    let plan_hash = format!("{:x}", digest.finalize());
     let mut gate = Gate::assess(&plan, &rows, &inventory.routes);
     if plan.readiness.require_all_gets && inventory.incomplete_routes {
         gate.gaps.push("OpenAPI route discovery incomplete".into());
@@ -137,7 +157,9 @@ pub async fn check(plan: Plan, json: bool) -> Result<u8, String> {
             .as_secs(),
         verdict,
         plan_sha256: plan_hash,
-        scope: if plan.is_simulator() {
+        scope: if upstream.is_some() {
+            "compose"
+        } else if plan.is_simulator() {
             "simulator"
         } else {
             "application"

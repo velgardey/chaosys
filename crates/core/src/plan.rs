@@ -147,6 +147,12 @@ pub fn load(path: &Path) -> Result<Plan, String> {
             path.display()
         )
     })?;
+    validate(&plan)?;
+    Ok(plan)
+}
+
+/// Apply the same constraints to generated and deserialized experiment plans.
+pub fn validate(plan: &Plan) -> Result<(), String> {
     plan.readiness.validate()?;
     if plan.version != 1 {
         return Err("plan version must be 1".into());
@@ -207,7 +213,7 @@ pub fn load(path: &Path) -> Result<Plan, String> {
             ));
         }
     }
-    Ok(plan)
+    Ok(())
 }
 
 fn compose_port(port: &serde_yaml::Value) -> Option<u16> {
@@ -310,7 +316,13 @@ pub fn init(dir: &Path) -> Result<Vec<String>, String> {
             experiment.during = 200;
         }
     }
-    let yaml = serde_yaml::to_string(&plan).map_err(|error| error.to_string())?;
+    create(dir, &plan)?;
+    Ok(services)
+}
+
+pub fn create(dir: &Path, plan: &Plan) -> Result<(), String> {
+    validate(plan)?;
+    let yaml = serde_yaml::to_string(plan).map_err(|error| error.to_string())?;
     let path = dir.join(PLAN_NAME);
     let mut file = OpenOptions::new()
         .write(true)
@@ -319,7 +331,7 @@ pub fn init(dir: &Path) -> Result<Vec<String>, String> {
         .map_err(|error| format!("could not create {}: {error}", path.display()))?;
     file.write_all(yaml.as_bytes())
         .map_err(|error| format!("could not write {}: {error}", path.display()))?;
-    Ok(services)
+    Ok(())
 }
 
 #[cfg(test)]

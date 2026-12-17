@@ -3,7 +3,7 @@ use super::rpc::{
     control_client::ControlClient, ActivateRequest, ClearRequest, Empty, StatusResponse,
 };
 use super::{load_token, parse_token, to_string, TOKEN_HEADER};
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 use tonic::{metadata::AsciiMetadataValue, transport::Channel, Request, Response};
 
 pub struct AgentClient {
@@ -81,6 +81,29 @@ impl AgentClient {
     pub async fn correlated_status(&mut self) -> Result<(String, u64), String> {
         let status = self.read_status().await?;
         Ok((status.lease, status.correlated_count))
+    }
+
+    pub async fn forwarded_count(&mut self) -> Result<u64, String> {
+        Ok(self.read_status().await?.forwarded_count)
+    }
+
+    pub async fn confirmed_forwards(&mut self, traces: &[String]) -> Result<bool, String> {
+        if traces.is_empty() || traces.len() > super::MAX_FORWARDED_TRACES {
+            return Ok(false);
+        }
+        let mut requested = HashSet::with_capacity(traces.len());
+        for trace in traces {
+            let Ok(trace) = uuid::Uuid::try_parse(trace) else {
+                return Ok(false);
+            };
+            if !requested.insert(trace.to_string()) {
+                return Ok(false);
+            }
+        }
+        let status = self.read_status().await?;
+        Ok(requested
+            .iter()
+            .all(|trace| status.forwarded_traces.contains(trace)))
     }
 
     async fn read_status(&mut self) -> Result<StatusResponse, String> {
