@@ -46,11 +46,16 @@ fn line(prefix: &str, label: &str, detail: &str) -> String {
         format!("{prefix} {label} · {}", clean(detail, remaining))
     }
 }
+// A pager can close its input as soon as it has enough help lines.
+fn help_line(line: &str) {
+    let _ = writeln!(io::stdout().lock(), "{line}");
+}
+
 fn heading(title: &str) {
     if styled() && io::stdout().is_terminal() {
-        println!("\n  \x1b[1;36m{title}\x1b[0m");
+        help_line(&format!("\n  \x1b[1;36m{title}\x1b[0m"));
     } else {
-        println!("\n  {title}");
+        help_line(&format!("\n  {title}"));
     }
 }
 
@@ -96,7 +101,7 @@ pub(crate) fn menu_item(label: &str, detail: &str) {
 fn group(title: &str, commands: &[(&str, &str)]) {
     heading(title);
     for (label, detail) in commands {
-        println!("{}", row(label, detail, width()));
+        help_line(&row(label, detail, width()));
     }
 }
 
@@ -135,7 +140,7 @@ pub fn help() {
             "╭─╮ ╭╮  ╭─╮    CHAOSYS  v",
             env!("CARGO_PKG_VERSION")
         ));
-        println!("  ╯ ╰─╯╰──╯ ╰    Verify recovery");
+        help_line("  ╯ ╰─╯╰──╯ ╰    Verify recovery");
     } else {
         heading(concat!("CHAOSYS  v", env!("CARGO_PKG_VERSION")));
     }

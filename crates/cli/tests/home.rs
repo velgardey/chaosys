@@ -98,3 +98,17 @@ services:
     );
     assert!(!err.contains("AI unavailable") && !err.contains("AI suggestion"));
 }
+
+#[cfg(unix)]
+#[test]
+fn help_handles_a_closed_pager() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_chaosys"))
+        .arg("help")
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty());
+}
