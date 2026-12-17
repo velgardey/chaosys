@@ -3,6 +3,7 @@
 .chaosys-last.json
 .chaosys-agent.json*
 **/.chaosys/runs/
+**/.chaosys/baseline.json
 
 # Local model and agent credentials
 .env

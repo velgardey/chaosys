@@ -39,3 +39,7 @@ The verifier trusts the supplied facts. It cannot establish their origin, freshn
 ## Limits
 
 The provider keeps synthetic charges in memory and deliberately returns 504 for the retry order. This simulates an ambiguous acknowledgement at the application layer. It does not drop network packets. The corrected example holds a database lock across a provider call, which can reduce throughput. A crash between charging and committing still needs reconciliation. The examples cover sequential requests, one database instance and one cache instance. They give no assurance about failover, concurrent clients or other applications.
+
+## Redis replication exercise
+
+With the trusted `redis:7.4-alpine` image available locally, run `chaosys demo replication`. Chaosys creates an isolated primary and replica, confirms both read 100 cents, detaches the replica and updates the primary to 125. It verifies the stale 100-cent read, rejoins the replica, waits for the connected role and matching 125-cent reads, and removes the project. This exercises controlled divergence and convergence. It does not simulate a network partition, Redis Cluster quorum or automatic failover.

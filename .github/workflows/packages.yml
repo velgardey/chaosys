@@ -1,0 +1,88 @@
+name: Desktop packages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and check the Linux worker
+        run: |
+          sh scripts/build-cli.sh
+          test "$(docker image inspect chaosys-cli:local --format '{{.Os}}/{{.Architecture}}')" = "linux/${{ matrix.arch }}"
+          docker run --rm --network none chaosys-cli:local --version
+      - name: Bundle worker and storefront example images
+        run: |
+          docker build --target pricing -t chaosys-example-pricing:local examples/compose
+          docker build --target stock -t chaosys-stock:local examples/storefront
+          docker build --target storefront -t chaosys-storefront:local examples/storefront
+          docker image save -o worker.tar chaosys-cli:local chaosys-example-pricing:local chaosys-stock:local chaosys-storefront:local
+      - uses: actions/upload-artifact@v4
+        with:
+          name: worker-linux-${{ matrix.arch }}
+          path: worker.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    needs: worker
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macos-arm64
+            worker: arm64
+            host: aarch64-apple-darwin
+          - runner: macos-15-intel
+            platform: macos-x64
+            worker: amd64
+            host: x86_64-apple-darwin
+          - runner: windows-2022
+            platform: windows-x64
+            worker: amd64
+            host: x86_64-pc-windows-msvc
+          - runner: ubuntu-24.04
+            platform: linux-x64
+            worker: amd64
+            host: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: worker-linux-${{ matrix.worker }}
+      - name: Build native CLI
+        shell: bash
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          rustc +1.91.1 -vV | tr -d '\r' | grep -Fx 'host: ${{ matrix.host }}'
+          cargo +1.91.1 build --locked --release -p chaosys
+      - name: Package and smoke test the extracted CLI
+        run: python scripts/package-desktop.py chaosys-${{ matrix.platform }}
+      - name: Exercise packaged simulator and Linux container lifecycle
+        run: python scripts/check-package.py chaosys-${{ matrix.platform }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chaosys-${{ matrix.platform }}
+          path: dist/chaosys-${{ matrix.platform }}.*
+          compression-level: 0
+          if-no-files-found: error

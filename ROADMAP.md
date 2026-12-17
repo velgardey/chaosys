@@ -10,7 +10,7 @@
 - A versioned application map, guided setup and isolated execution of supported 2–12 service Compose graphs. One selected HTTP dependency receives faults.
 - Ordered GET steps, application-owned synthetic seeds, trace verification and archived readiness reports.
 - Separate benchmarks for static inventory and live proxy behavior. See [onboarding](docs/onboarding.md).
-- Local Linux CLI packaging and checksum verification.
+- Desktop package builds with bundled worker and storefront images, interactive setup, two-image fixture generation, local regression baselines and a disposable Redis replication exercise.
 - Readiness checks, static discovery, saved reports and same-plan comparisons, with optional k6 and JUnit evidence.
 - Optional ranking of existing or newly drafted experiments through a configured chat completions endpoint.
 - Eight HTTP fault options and separate disposable database controls for row locks, blocked reads, stale prices and wrong-type cache entries.

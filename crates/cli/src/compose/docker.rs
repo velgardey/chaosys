@@ -26,20 +26,7 @@ impl Project {
         let services = prepared.document["services"]
             .as_object()
             .ok_or("Compose lab has no generated services.")?;
-        for (name, service) in services {
-            let image = service["image"]
-                .as_str()
-                .ok_or("Compose lab is missing a generated image reference.")?;
-            let message = format!(
-                "Missing local image for {name}. Build it first and check the local Docker socket."
-            );
-            check(
-                Some(signals),
-                self.docker().args(["image", "inspect", "--", image]),
-                &message,
-            )
-            .await?;
-        }
+        crate::bootstrap::ensure_images(self, signals, services, json).await?;
 
         let startup = (!json).then(|| Spinner::start("Starting isolated Compose lab"));
         check(

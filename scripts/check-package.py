@@ -1,0 +1,39 @@
+"""Run only in a clean build VM. Linux loads the packaged images into Docker."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+name = sys.argv[1]
+windows = os.name == "nt"
+archive = Path("dist") / (name + (".zip" if windows else ".tar.gz"))
+
+
+def run(*args, expected=0):
+    result = subprocess.run([binary, *args, "--json"], cwd=example, stdout=subprocess.PIPE,
+                            text=True, timeout=240)
+    if result.returncode != expected:
+        raise RuntimeError(f"{args} exited {result.returncode}: {result.stdout}")
+    return json.loads(result.stdout)
+
+
+with tempfile.TemporaryDirectory() as work:
+    shutil.unpack_archive(archive, work)
+    package = Path(work) / name
+    binary = package / ("chaosys.exe" if windows else "chaosys")
+    example = package / "example"
+    if run("lab")["verdict"] != "PASS":
+        raise RuntimeError("Packaged simulator did not pass")
+    if sys.platform == "linux":
+        # No prior bootstrap. The first doctor invocation must import the bundle.
+        if not run("doctor")["ready"]:
+            raise RuntimeError("Storefront did not start")
+        if run("test", expected=1)["verdict"] != "FAIL":
+            raise RuntimeError("Missing price went undetected")
+        config = example / "compose.yaml"
+        config.write_text(config.read_text().replace("'off'", "'on'"))
+        if run("test")["verdict"] != "PASS":
+            raise RuntimeError("Storefront repair failed")

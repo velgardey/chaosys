@@ -1,8 +1,8 @@
 //! Host project files stay outside the worker. Only the validated plan travels over stdin.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod docker;
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 mod docker {
     pub async fn execute(
         _: &chaosys_core::compose::Prepared,
@@ -10,7 +10,7 @@ mod docker {
         _: bool,
         _: bool,
     ) -> Result<serde_json::Value, String> {
-        Err("Compose execution requires Linux".into())
+        Err("Compose execution requires Linux, macOS or Windows".into())
     }
 }
 
@@ -29,6 +29,15 @@ pub async fn dispatch(action: &str, json: bool) -> Result<u8, String> {
 }
 
 pub async fn execute(action: &str, plan: Plan, json: bool) -> Result<u8, String> {
+    execute_with(action, plan, json, None).await
+}
+
+pub async fn execute_with(
+    action: &str,
+    plan: Plan,
+    json: bool,
+    regression: Option<crate::regression::Regression>,
+) -> Result<u8, String> {
     let dir = Path::new(".");
     if !json {
         ui::banner("Isolated Compose");
@@ -134,7 +143,14 @@ pub async fn execute(action: &str, plan: Plan, json: bool) -> Result<u8, String>
         }
     }
     if action == "check" {
-        return check::finish(plan, inventory, rows, json, Some(&prepared.upstream));
+        return check::finish(
+            plan,
+            inventory,
+            rows,
+            json,
+            Some(&prepared.upstream),
+            regression,
+        );
     }
     let report = Report {
         planned: plan.experiments.len(),

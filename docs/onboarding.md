@@ -89,3 +89,24 @@ A 504 is an immediate HTTP response. The delay experiment separately adds 750 ms
 For a GPT-6 Luna deployment with a compatible HTTPS Chat Completions endpoint, set `CHAOSYS_AI_MODEL` to your deployment identifier. Append `--ai-preview --json` to a noninteractive Compose initialization command to inspect the request. Preview works without a credential, network access or plan creation.
 
 Replace `--ai-preview` with `--ai` only after configuring `CHAOSYS_AI_URL` and `CHAOSYS_AI_KEY` securely. The model sees catalog IDs, graph counts, and whether tracing and assertions are enabled. It can prioritize a subset of existing fault IDs. The CLI retains the remaining experiments in their original relative order. Invalid rankings stop initialization. No model-generated shell commands, SQL, routes or expectations are accepted. Review the saved plan before running it.
+
+## Start from two images
+
+For a repository with no supported Compose file, choose a trusted local application image, its internal port, the name of its HTTP dependency variable ending in `_URL`, and a trusted upstream image and internal port. For example, if these images are present locally:
+
+```sh
+chaosys prepare catalog:local 48080 PRICING_URL pricing:local 48081
+cd chaosys-lab
+chaosys setup
+chaosys plan
+chaosys doctor
+chaosys test
+```
+
+This creates a new directory and refuses to replace one. It ignores repository build scripts and credentials. Both images must listen on the specified ports and work with synthetic data on a private network. Review the generated configuration for missing runtime settings. The wizard offers an exploratory run. For readiness, supply a meaningful expected JSON value and confirm your app actually forwards `x-chaosys-trace` on the selected requests.
+
+## Protect a repair
+
+Run `chaosys regress --record` to execute the reviewed plan and pin its first passing result. Rebuild the local application image after changes. Use `chaosys regress --json` in subsequent runs. Exit 0 means the configured checks passed without detected coverage changes. Exit 1 indicates a failed contract and 2 indicates missing evidence, coverage drift or an execution error. The comparison covers experiment verdicts, discovered GET routes, discovery completeness and passing counts in imported suites. It cannot identify renamed tests with unchanged counts or generate application source tests.
+
+Keep both `.chaosys/baseline.json` and `.chaosys/runs/<baseline_run_id>/report.json` in trusted private storage when moving between CI workspaces. The checksum catches accidental edits. Anyone with write access can replace both files. A changed plan requires review. To intentionally replace the baseline, move the old pin to a safe location and record a new passing run.

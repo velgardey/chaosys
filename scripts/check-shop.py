@@ -73,3 +73,11 @@ assert controls["results"][2:] == [
 ]
 assert resources() == before
 print("Verified dependency controls, checkout defects, repairs and project removal.")
+
+pair = json.loads(output(CLI, "demo", "replication", "--json"))
+assert pair["cleaned"] and pair["verdict"] == "PASS"
+assert pair["baseline"] == {"primary": 100, "replica": 100}
+assert pair["detached"] == {"primary": 125, "replica": 100}
+assert pair["recovered"] == {"primary": 125, "replica": 125}
+assert resources() == before
+print("Verified replica divergence, convergence and cleanup.")

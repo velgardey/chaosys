@@ -74,12 +74,30 @@ fn imports(plan: &Plan, gate: &mut Gate) -> Vec<Imported> {
 }
 
 pub async fn check(plan: Plan, json: bool) -> Result<u8, String> {
+    execute(plan, json, None).await
+}
+
+pub async fn execute(
+    plan: Plan,
+    json: bool,
+    regression: Option<crate::regression::Regression>,
+) -> Result<u8, String> {
     let inventory = discovery::discover(Path::new("."))?;
 
     let mut session = Session::open(false).await?;
     let tests = engine::run(&mut session.client, &plan, !json).await;
     session.close().await?;
-    finish(plan, inventory, tests?, json, None)
+    finish(plan, inventory, tests?, json, None, regression)
+}
+
+pub fn plan_hash(plan: &Plan, upstream: Option<&str>) -> Result<String, String> {
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&plan).map_err(|e| e.to_string())?);
+    if let Some(origin) = upstream {
+        digest.update(b"\0compose\0");
+        digest.update(origin);
+    }
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 /// Compose and native execution share the same gate and host-side evidence policy.
@@ -89,14 +107,9 @@ pub fn finish(
     rows: Vec<chaosys_core::verification::ResultRow>,
     json: bool,
     upstream: Option<&str>,
+    regression: Option<crate::regression::Regression>,
 ) -> Result<u8, String> {
-    let mut digest = Sha256::new();
-    digest.update(serde_json::to_vec(&plan).map_err(|e| e.to_string())?);
-    if let Some(origin) = upstream {
-        digest.update(b"\0compose\0");
-        digest.update(origin);
-    }
-    let plan_hash = format!("{:x}", digest.finalize());
+    let plan_hash = plan_hash(&plan, upstream)?;
     let mut gate = Gate::assess(&plan, &rows, &inventory.routes);
     if plan.readiness.require_all_gets && inventory.incomplete_routes {
         gate.gaps.push("OpenAPI route discovery incomplete".into());
@@ -150,7 +163,7 @@ pub fn finish(
     if imports.is_empty() {
         warnings.push("No external suites verified".to_owned());
     }
-    let report = Report {
+    let mut report = Report {
         version: 1,
         run_id: id,
         created_unix: SystemTime::now()
@@ -175,37 +188,52 @@ pub fn finish(
         gate,
         imports,
     };
+    let coverage = regression
+        .as_ref()
+        .map(|mode| mode.coverage_changes(&report, inventory.incomplete_routes))
+        .unwrap_or_default();
+    report.gate.gaps.extend(coverage.iter().cloned());
+    report.verdict = report.gate.verdict();
     report
         .persist()
         .map_err(|e| format!("Could not save readiness report: {e}"))?;
+    if !json {
+        display(&report);
+    }
+    if let Some(regression) = regression {
+        return regression.finish(&report, inventory.incomplete_routes, coverage, json);
+    }
     if json {
         println!("{}", json!(report));
-    } else {
-        let gate = &report.gate;
-        for gap in &gate.gaps {
-            ui::outcome(false, "Gap", gap);
-        }
-        for failure in &gate.failures {
-            ui::outcome(false, "Failed", failure);
-        }
-        for error in &gate.errors {
-            ui::outcome(false, "Error", error);
-        }
-        for route in &gate.uncovered_routes {
-            ui::step("Untested GET", route);
-        }
-        for warning in &report.warnings {
-            ui::step("Scope", warning);
-        }
-        ui::outcome(
-            verdict == Verdict::Pass,
-            &format!("{verdict:?}"),
-            "Configured readiness checks only",
-        );
-        ui::step(
-            "Report",
-            &format!(".chaosys/runs/{}/report.html", report.run_id),
-        );
     }
     Ok(report.code())
+}
+
+fn display(report: &Report) {
+    let verdict = report.verdict;
+    let gate = &report.gate;
+    for gap in &gate.gaps {
+        ui::outcome(false, "Gap", gap);
+    }
+    for failure in &gate.failures {
+        ui::outcome(false, "Failed", failure);
+    }
+    for error in &gate.errors {
+        ui::outcome(false, "Error", error);
+    }
+    for route in &gate.uncovered_routes {
+        ui::step("Untested GET", route);
+    }
+    for warning in &report.warnings {
+        ui::step("Scope", warning);
+    }
+    ui::outcome(
+        verdict == Verdict::Pass,
+        &format!("{verdict:?}"),
+        "Configured readiness checks only",
+    );
+    ui::step(
+        "Report",
+        &format!(".chaosys/runs/{}/report.html", report.run_id),
+    );
 }

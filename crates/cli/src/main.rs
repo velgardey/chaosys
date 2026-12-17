@@ -1,21 +1,26 @@
 mod archive;
+mod bootstrap;
 mod check;
 mod compose;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod docker;
 mod engine;
+mod fixture;
 mod history;
 mod html;
 mod incidents;
 mod invariants;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod lab;
 mod onboarding;
 mod payments;
+mod regression;
+mod replication;
 mod run_report;
 mod session;
 mod suggest;
 mod ui;
+mod wizard;
 mod workflow;
 mod workload;
 
@@ -30,16 +35,32 @@ async fn main() -> ExitCode {
     }
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let result = match words.as_slice() {
-        [] | ["--help" | "-h"] | ["demo", "payments", "--help" | "-h"] => {
+        [] | ["help" | "--help" | "-h"] | ["demo", "payments", "--help" | "-h"] => {
             ui::help();
             return ExitCode::SUCCESS;
         }
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         ["demo", "dependencies"] => lab::dependencies(json).await,
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         ["demo", "shop"] | ["demo", "shop", _] => {
             lab::shop::demo(words.get(2).copied(), json).await
         }
+        ["--version" | "-V" | "version"] => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::json!({"version":env!("CARGO_PKG_VERSION")})
+                );
+            } else {
+                println!("chaosys {}", env!("CARGO_PKG_VERSION"));
+            }
+            Ok(0)
+        }
+        ["bootstrap"] => bootstrap::bootstrap(json).await,
+        ["setup"] => wizard::setup(json).await,
+        ["prepare", args @ ..] => fixture::prepare(args, json),
+        ["regress"] | ["regress", "--record"] => regression::run(words.len() == 2, json).await,
+        ["demo", "replication"] => replication::demo(json).await,
         ["verify", "invariants", path] => invariants::verify(path, json),
         ["verify", "incidents"] => return incidents::verify(json),
         ["demo", "payments"] => return payments::demo(json).await,

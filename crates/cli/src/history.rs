@@ -30,7 +30,7 @@ pub fn report(id: Option<&str>, json_output: bool) -> Result<u8, String> {
 }
 
 #[derive(serde::Serialize)]
-struct Change<'a> {
+pub(crate) struct Change<'a> {
     id: &'a str,
     before: String,
     after: String,
@@ -43,7 +43,7 @@ fn label(verdict: Option<Verdict>) -> String {
     )
 }
 
-fn changes<'a>(old: &'a Report, new: &'a Report) -> Result<Vec<Change<'a>>, String> {
+pub(crate) fn changes<'a>(old: &'a Report, new: &'a Report) -> Result<Vec<Change<'a>>, String> {
     if old.plan_sha256 != new.plan_sha256 {
         return Err("Plan changed. Review both reports separately.".into());
     }
@@ -80,11 +80,15 @@ pub fn compare(id: &str, json_output: bool) -> Result<u8, String> {
     } else {
         ui::step("Check", &format!("{:?} → {:?}", old.verdict, new.verdict));
         ui::step("Changed experiments", &changes.len().to_string());
-        for change in changes {
-            ui::step(change.id, &format!("{} → {}", change.before, change.after));
-        }
+        display(&changes);
     }
     Ok(0)
+}
+
+pub(crate) fn display(changes: &[Change]) {
+    for change in changes {
+        ui::step(change.id, &format!("{} → {}", change.before, change.after));
+    }
 }
 
 #[cfg(test)]

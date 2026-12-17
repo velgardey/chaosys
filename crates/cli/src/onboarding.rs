@@ -66,10 +66,11 @@ pub fn discover(json: bool) -> Result<u8, String> {
 }
 
 #[derive(Default)]
-struct Options {
-    path: Option<String>,
-    assertion: Option<(String, Value)>,
-    trace: bool,
+pub(crate) struct Options {
+    pub(crate) fault: Option<&'static str>,
+    pub(crate) path: Option<String>,
+    pub(crate) assertion: Option<(String, Value)>,
+    pub(crate) trace: bool,
     seed: Option<u32>,
     extended: bool,
     max_ms: Option<u64>,
@@ -81,14 +82,14 @@ enum AiMode {
     Rank,
 }
 
-fn assertion(pointer: &str, expected: &str) -> Result<(String, Value), String> {
+pub(crate) fn assertion(pointer: &str, expected: &str) -> Result<(String, Value), String> {
     Ok((
         pointer.to_owned(),
         serde_json::from_str(expected).map_err(|_| "Expected a JSON value after the pointer.")?,
     ))
 }
 
-fn prompt(question: &str) -> Result<String, String> {
+pub(crate) fn read_answer(question: &str) -> Result<Option<String>, String> {
     eprint!("  {question}  › ");
     io::stderr().flush().map_err(|_| "Cannot write prompt")?;
     let mut line = String::new();
@@ -97,9 +98,13 @@ fn prompt(question: &str) -> Result<String, String> {
         .map_err(|_| "Cannot read input")?
         == 0
     {
-        return Err("Setup cancelled. No plan written.".into());
+        return Ok(None);
     }
-    Ok(line.trim().to_owned())
+    Ok(Some(line.trim().to_owned()))
+}
+
+pub(crate) fn prompt(question: &str) -> Result<String, String> {
+    read_answer(question)?.ok_or_else(|| "Setup cancelled. No plan written.".into())
 }
 
 fn guided(routes: &[ComposeBinding], default_path: &str) -> Result<(usize, Options), String> {
@@ -190,30 +195,19 @@ fn flags(mut args: &[&str]) -> Result<Options, String> {
     Ok(options)
 }
 
-pub async fn init(args: &[&str], json: bool) -> Result<u8, String> {
-    let dir = Path::new(".");
-    let graph = application::discover(dir)?;
-    let default_path = match graph.routes.as_slice() {
-        [only] if !graph.incomplete_routes && !only.contains(['{', '}']) => only.as_str(),
+pub(crate) fn default_path(graph: &application::Application) -> &str {
+    match graph.routes.as_slice() {
+        [only] if !graph.incomplete_routes && !only.contains(['{', '}']) => only,
         _ => "/",
-    };
-    let interactive = args == ["--guided"];
-    let (selection, options) = match args {
-        ["--guided"] if json => return Err("Use noninteractive flags with --json.".into()),
-        ["--guided"] => {
-            let routes = compose::candidates(dir)?;
-            let (index, options) = guided(&routes, default_path)?;
-            (Some(routes[index].clone()), options)
-        }
-        [app, key, rest @ ..] if !app.starts_with("--") => {
-            let binding = compose::candidates(dir)?
-                .into_iter()
-                .find(|b| b.app == *app && b.variable == *key)
-                .ok_or("Unknown dependency. See chaosys discover.")?;
-            (Some(binding), flags(rest)?)
-        }
-        _ => (None, flags(args)?),
-    };
+    }
+}
+
+pub(crate) fn draft(
+    dir: &Path,
+    selection: Option<ComposeBinding>,
+    default_path: &str,
+    options: &Options,
+) -> Result<plan::Plan, String> {
     let selected = selection
         .as_ref()
         .map(|b| (b.app.as_str(), b.variable.as_str()));
@@ -234,11 +228,14 @@ pub async fn init(args: &[&str], json: bool) -> Result<u8, String> {
             "Extended tests include invalid HTTP 200 bodies. Supply --assert POINTER JSON.".into(),
         );
     }
-    let mut plan = if options.extended {
+    let mut plan = if options.extended || options.fault.is_some() {
         plan::expanded()
     } else {
         plan::simulator()
     };
+    if let Some(id) = options.fault {
+        plan.experiments.retain(|e| e.fault == id);
+    }
     binding.seed = options.seed;
     if let Some(seed) = binding.seed {
         compose::prepare_selected(dir, port, Some((&binding.app, &binding.variable)))?
@@ -256,6 +253,31 @@ pub async fn init(args: &[&str], json: bool) -> Result<u8, String> {
         }
     }
     plan::validate(&plan)?;
+    Ok(plan)
+}
+
+pub async fn init(args: &[&str], json: bool) -> Result<u8, String> {
+    let dir = Path::new(".");
+    let graph = application::discover(dir)?;
+    let default_path = default_path(&graph);
+    let interactive = args == ["--guided"];
+    let (selection, options) = match args {
+        ["--guided"] if json => return Err("Use noninteractive flags with --json.".into()),
+        ["--guided"] => {
+            let routes = compose::candidates(dir)?;
+            let (index, options) = guided(&routes, default_path)?;
+            (Some(routes[index].clone()), options)
+        }
+        [app, key, rest @ ..] if !app.starts_with("--") => {
+            let binding = compose::candidates(dir)?
+                .into_iter()
+                .find(|b| b.app == *app && b.variable == *key)
+                .ok_or("Unknown dependency. See chaosys discover.")?;
+            (Some(binding), flags(rest)?)
+        }
+        _ => (None, flags(args)?),
+    };
+    let mut plan = draft(dir, selection, default_path, &options)?;
     if let Some(mode) = options.ai {
         let preview = matches!(mode, AiMode::Preview);
         if !preview

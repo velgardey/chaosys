@@ -61,6 +61,14 @@ pub fn help() {
   {muted}QUICK START{reset}    chaosys lab
                  Run four isolated HTTP controls in this directory.
 
+  {accent}Your application{reset}
+    setup         Choose a dependency, request and fault interactively
+    prepare APP_IMAGE APP_PORT VARIABLE_URL DEP_IMAGE DEP_PORT
+                 Create a separate two-service fixture in chaosys-lab/
+    bootstrap     Verify and load the packaged Docker images
+    regress --record  Pin a passing readiness run as a local baseline
+    regress       Rerun and compare against that baseline
+
   {accent}Project{reset}
     discover      Inventory local Compose and OpenAPI files
     init --compose --guided  Choose a dependency and draft an isolated plan
@@ -85,6 +93,7 @@ pub fn help() {
     agent         Serve a local dependency using CHAOSYS_TOKEN
     suggest --preview  Inspect the AI request offline
     suggest       Rank planned experiments through optional AI
+    demo replication  Disconnect a Redis replica and verify convergence
     demo shop [faulty|fixed]   Compare order, inventory and payment evidence
     demo dependencies  Exercise PostgreSQL contention and Redis stale reads
     demo payments Test the running payment fixtures

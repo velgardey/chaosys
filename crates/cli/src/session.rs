@@ -32,6 +32,8 @@ impl Session {
         // Ctrl+C belongs to the controller until it finishes clearing the lease.
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(crate::docker::CREATE_NEW_PROCESS_GROUP);
         command.arg("__private-agent").args(upstream);
         let mut child = command
             .env_clear()

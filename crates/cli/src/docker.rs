@@ -1,17 +1,54 @@
 //! Shared local Docker process management and teardown. Documents must come from trusted generators.
-use std::{process::Stdio, time::Duration};
+use std::{path::PathBuf, process::Stdio, time::Duration};
 
 use serde_json::Value;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     process::Command,
-    signal::unix::{Signal, SignalKind, signal},
     time::timeout,
 };
 
 use crate::ui::{self, Spinner};
 
-const LOCAL_SOCKET: &str = "unix:///var/run/docker.sock";
+#[cfg(unix)]
+use tokio::signal::unix::{Signal, SignalKind, signal};
+#[cfg(windows)]
+use tokio::signal::windows::{CtrlBreak, CtrlC, ctrl_break, ctrl_c};
+#[cfg(windows)]
+pub(crate) const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+
+// Never resolve Docker contexts or accept a daemon URI from the environment.
+// Select once per project so that teardown targets the same endpoint.
+pub(crate) fn local_host() -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::home_dir() {
+        let socket = home.join(".docker/run/docker.sock");
+        if socket.is_absolute() && socket.exists() {
+            return Ok(format!(
+                "unix://{}",
+                socket
+                    .to_str()
+                    .ok_or("Invalid Docker Desktop socket path")?
+            ));
+        }
+    }
+    match std::env::consts::OS {
+        "linux" | "macos" => Ok("unix:///var/run/docker.sock".into()),
+        "windows" => Ok("npipe:////./pipe/docker_engine".into()),
+        _ => Err("Compose labs require Linux, macOS or Windows.".into()),
+    }
+}
+
+// GUI launches may not inherit a shell PATH. Prefer the Desktop bundle
+// and expose its plugins without reading the user's Docker configuration.
+fn desktop_resources() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let root = PathBuf::from(std::env::var_os("ProgramFiles")?).join(r"Docker\Docker\resources");
+    #[cfg(not(windows))]
+    let root = PathBuf::from("/Applications/Docker.app/Contents/Resources");
+    (cfg!(any(windows, target_os = "macos")) && root.is_absolute() && root.is_dir()).then_some(root)
+}
+
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 const OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
@@ -19,17 +56,19 @@ const OUTPUT_LIMIT: u64 = 4 * 1024 * 1024;
 pub(crate) struct Project {
     dir: tempfile::TempDir,
     name: String,
+    host: String,
+    executable: PathBuf,
 }
 
 impl Project {
     pub(crate) fn docker(&self) -> Command {
-        let mut command = Command::new("docker");
+        let mut command = Command::new(&self.executable);
         command
             .env_clear()
             .env("COMPOSE_DISABLE_ENV_FILE", "1")
             .env("COMPOSE_ANSI", "never")
             .current_dir(self.dir.path())
-            .args(["--host", LOCAL_SOCKET, "--config"])
+            .args(["--host", &self.host, "--config"])
             .arg(self.dir.path())
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -37,6 +76,18 @@ impl Project {
             .stderr(Stdio::null());
         if let Some(path) = std::env::var_os("PATH") {
             command.env("PATH", path);
+        }
+        #[cfg(windows)]
+        {
+            // Docker discovers system-wide plugins under Program Files.
+            for key in ["SystemRoot", "ProgramFiles", "ProgramData"] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
+            command
+                .env("TEMP", self.dir.path())
+                .env("TMP", self.dir.path());
         }
         command
     }
@@ -48,17 +99,32 @@ impl Project {
     }
 
     pub(crate) fn new(document: &Value, json: bool) -> Result<Self, String> {
-        if !cfg!(target_os = "linux") {
-            return Err("Compose labs require Linux and a local Docker socket.".into());
-        }
+        let host = local_host()?;
         let dir =
             tempfile::tempdir().map_err(|_| "Could not create the temporary Compose project.")?;
+        let binary = if cfg!(windows) {
+            "docker.exe"
+        } else {
+            "docker"
+        };
+        let mut executable = PathBuf::from(binary);
+        if let Some(root) = desktop_resources() {
+            let bundled = root.join("bin").join(binary);
+            if bundled.is_file() {
+                executable = bundled;
+            }
+            let config = serde_json::json!({"cliPluginsExtraDirs":[root.join("cli-plugins")]});
+            std::fs::write(dir.path().join("config.json"), config.to_string())
+                .map_err(|_| "Could not configure the Docker Desktop plugin directory.")?;
+        }
         let document = serde_json::to_vec(document)
             .map_err(|_| "Could not serialize the Compose configuration.")?;
         std::fs::write(dir.path().join("compose.json"), document)
             .map_err(|_| "Could not write the temporary Compose configuration.")?;
         let project = Project {
             dir,
+            host,
+            executable,
             name: format!("chaosys-test-{}", uuid::Uuid::new_v4().simple()),
         };
 
@@ -93,14 +159,26 @@ impl Project {
 }
 
 pub(crate) struct Signals {
+    #[cfg(unix)]
     interrupt: Signal,
+    #[cfg(unix)]
     terminate: Signal,
+    #[cfg(windows)]
+    interrupt: CtrlC,
+    #[cfg(windows)]
+    terminate: CtrlBreak,
 }
 
 impl Signals {
     pub(crate) fn new() -> Result<Self, String> {
         Ok(Self {
+            #[cfg(windows)]
+            interrupt: ctrl_c().map_err(|e| e.to_string())?,
+            #[cfg(windows)]
+            terminate: ctrl_break().map_err(|e| e.to_string())?,
+            #[cfg(unix)]
             interrupt: signal(SignalKind::interrupt()).map_err(|e| e.to_string())?,
+            #[cfg(unix)]
             terminate: signal(SignalKind::terminate()).map_err(|e| e.to_string())?,
         })
     }
@@ -121,6 +199,21 @@ pub(crate) async fn invoke(
     input: Option<&[u8]>,
     limit: Duration,
 ) -> Result<(bool, Vec<u8>), String> {
+    // Spawn suspended and assign the process to a kill-on-close Windows
+    // job before Docker can start a plugin. Only the controller handles Ctrl+C.
+    #[cfg(windows)]
+    let mut job = {
+        use command_group::AsyncCommandGroup;
+        command
+            .group()
+            .creation_flags(CREATE_NEW_PROCESS_GROUP)
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|_| "Could not start Docker in a Windows job")?
+    };
+    #[cfg(windows)]
+    let child = job.inner();
+    #[cfg(unix)]
     let mut child = command
         .process_group(0)
         .spawn()
@@ -149,6 +242,11 @@ pub(crate) async fn invoke(
             Ok((status.success(),output))
         } => result,
     };
+    #[cfg(windows)]
+    if result.is_err() {
+        let _ = timeout(Duration::from_secs(5), job.kill()).await;
+    }
+    #[cfg(unix)]
     if result.is_err()
         && let Some(pid) = child
             .id()
@@ -168,4 +266,57 @@ pub(crate) async fn check(
 ) -> Result<(), String> {
     let (ok, _) = invoke(command, signals, None, COMMAND_TIMEOUT).await?;
     if ok { Ok(()) } else { Err(failure.into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compose_pins_local_endpoint_and_temporary_config() {
+        let project = Project::new(&serde_json::json!({}), true).unwrap();
+        let command = project.compose();
+        let cmd = command.as_std();
+        #[cfg(windows)]
+        assert_eq!(project.host, "npipe:////./pipe/docker_engine");
+        #[cfg(target_os = "linux")]
+        assert_eq!(project.host, "unix:///var/run/docker.sock");
+        #[cfg(target_os = "macos")]
+        assert!(project.host.starts_with("unix:///"));
+        let mut args = cmd.get_args();
+        assert_eq!(args.next().unwrap(), "--host");
+        assert_eq!(args.next().unwrap(), project.host.as_str());
+        assert_eq!(args.next().unwrap(), "--config");
+        assert_eq!(args.next().unwrap(), project.dir.path());
+        assert_eq!(cmd.get_current_dir(), Some(project.dir.path()));
+        assert_eq!(args.next().unwrap(), "compose");
+        assert_eq!(args.next().unwrap(), "-p");
+        assert_eq!(args.next().unwrap(), project.name.as_str());
+        assert!(
+            cmd.get_envs()
+                .all(|(key, _)| !key.to_string_lossy().starts_with("DOCKER_"))
+        );
+    }
+
+    #[tokio::test]
+    async fn stalled_child_is_stopped_on_timeout() {
+        if std::env::var_os("CHAOSYS_TEST_STALL").is_some() {
+            std::thread::sleep(Duration::from_secs(15));
+            return;
+        }
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "docker::tests::stalled_child_is_stopped_on_timeout",
+        ])
+        .env("CHAOSYS_TEST_STALL", "1")
+        .stdout(Stdio::null())
+        .kill_on_drop(true);
+        assert_eq!(
+            invoke(&mut cmd, None, None, Duration::from_millis(100))
+                .await
+                .unwrap_err(),
+            "Docker command timed out."
+        );
+    }
 }

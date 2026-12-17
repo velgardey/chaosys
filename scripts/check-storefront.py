@@ -71,3 +71,12 @@ with tempfile.TemporaryDirectory() as tmp:
     archive.write_text(json.dumps(fixed))
     assert run("report", code=2)["verdict"] == "ERROR"
     print("Verified stock isolation, price failure, recovery, repair and archive rejection.")
+
+    pin = run("regress", "--record")
+    assert pin["recorded"] and pin["verdict"] == "PASS"
+    assert run("regress")["verdict"] == "PASS"
+    config.write_text(config.read_text().replace("'on'", "'off'"))
+    regression = run("regress", code=1)
+    assert regression["verdict"] == "FAIL" and regression["changes"]
+    assert regression["baseline_run_id"] == pin["baseline_run_id"]
+    print("Verified the pinned repair and caught its reintroduction.")

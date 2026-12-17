@@ -157,6 +157,10 @@ readiness:
         .unwrap()
         .set_modified(UNIX_EPOCH)
         .unwrap();
+    let pin = dir.join(".chaosys/baseline.json");
+    assert_eq!(run(dir, "regress", 2).await["verdict"], "ERROR");
+    assert_eq!(run(dir, "regress --record", 2).await["recorded"], false);
+    assert!(!pin.exists());
     let incomplete = check(dir, 2).await;
     assert_eq!(incomplete["imports"], json!([]));
     assert_eq!(
@@ -189,6 +193,31 @@ readiness:
         assert_eq!(record["skipped"], 0);
         assert_eq!(record["sha256"].as_str().unwrap().len(), 64);
     }
+    let baseline = run(dir, "regress --record", 0).await;
+    assert_eq!(baseline["recorded"], true);
+    let id = baseline["baseline_run_id"].as_str().unwrap();
+    assert_eq!(baseline["report"]["run_id"], id);
+    let pinned = fs::read(&pin).unwrap();
+    assert_eq!(run(dir, "regress --record", 2).await["verdict"], "ERROR");
+    let repeat = run(dir, "regress", 0).await;
+    assert_eq!(repeat["baseline_run_id"], id);
+    assert_ne!(repeat["report"]["run_id"], id);
+    assert_eq!(repeat["changes"], json!([]));
+    fs::write(
+        &suite,
+        "<testsuite><testcase name='a'/><testcase name='b'/></testsuite>",
+    )
+    .unwrap();
+    let drift = run(dir, "regress", 2).await;
+    assert_eq!(drift["report"]["verdict"], "INCONCLUSIVE");
+    assert_eq!(run(dir, "report", 2).await, drift["report"]);
+    assert_eq!(drift["verdict"], "INCONCLUSIVE");
+    assert!(
+        drift["coverage_changes"][0]
+            .as_str()
+            .unwrap()
+            .contains("suite.xml")
+    );
     // A healthy application cannot compensate for failed or skipped external tests.
     for (outcome, code) in [("failure", 1), ("skipped", 2)] {
         fs::write(
@@ -213,6 +242,10 @@ readiness:
     }
     fs::write(&suite, junit).unwrap();
     fs::write(&spec, format!("{routes}  /health: {{get: {{}}}}\n")).unwrap();
+    assert_eq!(
+        run(dir, "regress", 2).await["coverage_changes"][0],
+        "Discovered GET routes changed"
+    );
     let uncovered = check(dir, 2).await;
     assert_eq!(uncovered["uncovered_routes"], json!(["/health"]));
     fs::write(
@@ -220,6 +253,10 @@ readiness:
         format!("{routes}  /other: {{$ref: './unresolved.yaml'}}\n"),
     )
     .unwrap();
+    assert_eq!(
+        run(dir, "regress", 2).await["coverage_changes"][0],
+        "OpenAPI route discovery completeness changed"
+    );
     let partial = check(dir, 2).await;
     assert_eq!(partial["uncovered_routes"], json!([]));
     assert_eq!(
@@ -241,9 +278,32 @@ readiness:
         json!([{"id":"pricing","before":"PASS","after":"FAIL"}])
     );
     assert_eq!(delta["to"], fail["run_id"]);
+    let regression = run(dir, "regress", 1).await;
+    assert_eq!(regression["changes"], delta["changes"]);
+    assert_eq!(regression["baseline_run_id"], id);
+    assert_eq!(fs::read(pin).unwrap(), pinned);
     app.kill().await.unwrap();
 
     fs::write(plan, "version: 1\ntarget: http://127.0.0.1:47112/\nexperiments:\n  - {id: control, fault: http-503, baseline: 200, during: 503, requests: 1}\n").unwrap();
+    assert!(
+        run(dir, "regress", 2).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("Plan changed")
+    );
+    let mut edited = baseline["report"].clone();
+    edited["routes"] = json!([]);
+    fs::write(
+        dir.join(".chaosys/runs").join(id).join("report.json"),
+        edited.to_string(),
+    )
+    .unwrap();
+    assert!(
+        run(dir, "regress", 2).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("unchanged")
+    );
     let control = check(dir, 2).await;
     let changed = run(dir, &format!("compare {previous}"), 2).await;
     assert_eq!(changed["verdict"], "ERROR");

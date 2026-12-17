@@ -2,17 +2,25 @@
 
 Test what a backend returns when a dependency fails. The Rust CLI records a baseline, applies a short fault, repeats the request, clears the fault and verifies recovery. Choose the standalone simulator or an isolated Compose project with a real HTTP upstream.
 
+## Get the desktop CLI
+
+[Download instructions for macOS, Windows x64 and Linux x64](docs/install-desktop.md) · [Package builds](https://github.com/velgardey/chaosys/actions/workflows/packages.yml)
+
+Run `chaosys lab` for a local simulator with no Docker dependency. To test a deployment, use Docker Desktop in Linux container mode or a local Linux Engine with Compose v2. The package includes the worker and a three-service storefront. Its first check catches a missing price behind HTTP 200. Enable the fallback in the included fixture to verify the repair.
+
 ## Bring your own Compose application
 
-Run `chaosys discover` in a project directory to see services, ports, declared health checks and possible dependency links. It works offline and explains when an isolated test requires a smaller fixture. For a [supported application](docs/compose.md#compatibility-limits), build the worker once with `sh scripts/build-cli.sh` from this checkout. Then run these commands in your private test directory.
+Run `chaosys discover` in a project directory to see services, ports, declared health checks and possible dependency links. It works offline and explains when an isolated test requires a smaller fixture. For a [supported application](docs/compose.md#compatibility-limits), use the desktop bundle or build the worker once with `sh scripts/build-cli.sh` from this checkout. Then run these commands in your private test directory.
 
 ```sh
-chaosys init --compose --guided
+chaosys setup
 chaosys plan
 chaosys doctor
 chaosys test
 chaosys report
 ```
+
+The wizard asks before saving and before running. If your repository lacks a supported Compose file, use [two prebuilt images](docs/onboarding.md#start-from-two-images) to generate an isolated fixture. Pin a passing test with `chaosys regress --record` and rerun it after code changes with `chaosys regress`.
 
 Use [extended checks](docs/onboarding.md#check-invalid-responses-and-deadlines) for gateway failures, invalid response bodies and explicit latency limits. Reports list HTTP faults outside the selected plan. Optional [AI ordering](docs/onboarding.md#preview-optional-ai-ordering) preserves all checks and leaves execution under developer control.
 
