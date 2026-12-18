@@ -29,6 +29,8 @@ pub struct Observation {
     pub max_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub step_statuses: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_method: Option<String>,
     #[serde(flatten)]
     pub row: ResultRow,
 }
@@ -61,6 +63,11 @@ impl Observation {
         let r = &self.row;
         let count = r.baseline.len();
         self.correlated
+            && self.write_method.as_deref().is_none_or(|m| {
+                matches!(m, "POST" | "PUT" | "PATCH" | "DELETE")
+                    && self.step_statuses.len() == 1
+                    && count == 1
+            })
             && r.verdict == Verdict::Pass
             && r.cleared == Some(true)
             && (1..=3).contains(&count)
@@ -100,7 +107,9 @@ impl Report {
             && (self.verdict != Verdict::Pass
                 || (matches!(self.scope.as_str(), "application" | "compose")
                     && self.results.len() == self.planned
-                    && self.results.iter().all(Observation::complete_pass)
+                    && self.results.iter().all(|r| {
+                        r.complete_pass() && (r.write_method.is_none() || self.scope == "compose")
+                    })
                     && self.imports.iter().all(|i| {
                         digest(&i.sha256)
                             && i.summary.passed > 0

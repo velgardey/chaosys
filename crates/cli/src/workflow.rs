@@ -20,7 +20,7 @@ fn project() -> Result<Plan, String> {
 }
 
 pub(crate) fn list_plan(plan: &Plan) {
-    ui::step("GET", &plan.target);
+    ui::step("Target", &plan.target);
     for e in &plan.experiments {
         ui::step(
             &e.id,
@@ -29,6 +29,20 @@ pub(crate) fn list_plan(plan: &Plan) {
                 e.fault, e.baseline, e.during, e.baseline, e.requests
             ),
         );
+        if let Some(write) = &e.write {
+            ui::menu_item(&write.method, &plan.target_for(e));
+            ui::menu_item(
+                "Readback",
+                &format!(
+                    "GET {} · HTTP {} · {}",
+                    write.verify.path, write.verify.status, write.verify.field
+                ),
+            );
+            ui::step(
+                "Approval",
+                "Check the synthetic body in chaosys.yaml before test --allow-writes",
+            );
+        }
         for (n, step) in e.steps.iter().enumerate() {
             ui::step(
                 &format!("Step {}", n + 1),

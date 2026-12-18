@@ -10,3 +10,4 @@
 .env.*
 !.env.example
 /dist/
+__pycache__/

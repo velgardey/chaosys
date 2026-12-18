@@ -8,6 +8,7 @@
 - Offline integer business rules against application-provided JSON facts.
 - Eight Docker incident controls for PostgreSQL, Redis and connection behavior.
 - A versioned application map, guided setup and isolated execution of supported 2–12 service Compose graphs. One selected HTTP dependency receives faults.
+- Bounded repository analysis with optional model advice, standalone Node pair builds and explicit synthetic Compose writes verified by GET.
 - Ordered GET steps, application-owned synthetic seeds, trace verification and archived readiness reports.
 - Separate benchmarks for static inventory and live proxy behavior. See [onboarding](docs/onboarding.md).
 - Desktop package builds with bundled worker and storefront images, interactive setup, two-image fixture generation, local regression baselines and a disposable Redis replication exercise.

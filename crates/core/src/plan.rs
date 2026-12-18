@@ -2,7 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Write as _};
 use std::path::Path;
 
 use crate::faults;
@@ -45,7 +45,18 @@ pub struct Plan {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Write {
+    pub method: String,
+    pub body: Value,
+    pub capture: String,
+    pub verify: Step,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Experiment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write: Option<Write>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
     pub id: String,
@@ -67,6 +78,16 @@ pub struct Experiment {
         skip_serializing_if = "Option::is_none"
     )]
     pub value: Option<Value>,
+}
+
+impl Experiment {
+    /// Additional GET assertions in evidence order.
+    pub fn checks(&self) -> &[Step] {
+        match &self.write {
+            Some(write) => std::slice::from_ref(&write.verify),
+            None => &self.steps,
+        }
+    }
 }
 
 fn deserialize_present_value<'de, D: Deserializer<'de>>(
@@ -121,7 +142,7 @@ impl Plan {
     pub fn is_simulator(&self) -> bool {
         self.target.starts_with("http://127.0.0.1:47112/")
     }
-    /// An experiment may change the path, never the authority of its GET.
+    /// An experiment may change the path, never the authority of its request.
     pub fn target_for(&self, experiment: &Experiment) -> String {
         match &experiment.path {
             None => self.target.clone(),
@@ -213,20 +234,55 @@ pub fn validate(plan: &Plan) -> Result<(), String> {
                 "experiment {number} must use between 1 and 3 requests per phase"
             ));
         }
-        if !experiment.steps.is_empty() {
+        if let Some(write) = &experiment.write {
+            if plan.compose.is_none() || experiment.requests != 1 || !experiment.steps.is_empty() {
+                return Err(format!(
+                    "experiment {number} write requires Compose, requests: 1 and no preceding steps"
+                ));
+            }
+            if !matches!(write.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE") {
+                return Err(format!(
+                    "experiment {number} write method must be POST, PUT, PATCH or DELETE"
+                ));
+            }
+            if !write.body.is_object() || write.body.to_string().len() > 4096 {
+                return Err(format!(
+                    "experiment {number} write body must be a JSON object of at most 4096 bytes"
+                ));
+            }
+            if !valid_pointer(&write.capture) {
+                return Err(format!(
+                    "experiment {number} write capture must be a JSON pointer"
+                ));
+            }
+        }
+        let checks = experiment.checks();
+        if !checks.is_empty() {
             if !experiment.correlate || experiment.field.is_none() {
                 return Err(format!(
-                    "experiment {number} with steps requires correlate: true and a final JSON assertion"
+                    "experiment {number} with additional checks requires correlate: true and a main JSON assertion"
                 ));
             }
             // Leave time to observe the ten-second lease after two seconds per GET.
-            if (experiment.steps.len() + 1) * experiment.requests as usize > 4 {
+            if (checks.len() + 1) * experiment.requests as usize > 4 {
                 return Err(format!(
                     "experiment {number} exceeds four GETs per phase including steps"
                 ));
             }
-            for (i, step) in experiment.steps.iter().enumerate() {
-                if !valid_local_path(&step.path)
+            for (i, step) in checks.iter().enumerate() {
+                let path = if experiment.write.is_some() {
+                    step.path
+                        .strip_suffix("{id}")
+                        .filter(|prefix| prefix.ends_with('/'))
+                        .ok_or_else(|| {
+                            format!(
+                                "experiment {number} write verification path must end in /{{id}}"
+                            )
+                        })?
+                } else {
+                    &step.path
+                };
+                if !valid_local_path(path)
                     || !(100..=599).contains(&step.status)
                     || !valid_pointer(&step.field)
                 {
@@ -369,6 +425,7 @@ fn simulator_plan(faults: impl Iterator<Item = &'static faults::Fault>) -> Plan 
         target: DEFAULT_TARGET.into(),
         experiments: faults
             .map(|fault| Experiment {
+                write: None,
                 steps: vec![],
                 id: fault.id.into(),
                 fault: fault.id.into(),
@@ -583,6 +640,66 @@ mod tests {
         ] {
             plan.experiments[0].steps[0].path = path.into();
             assert!(validate(&plan).is_err());
+        }
+    }
+
+    #[test]
+    fn writes_require_isolation_and_a_bounded_correlated_check() {
+        let plan: Plan = serde_yaml::from_str(
+            r#"
+version: 1
+target: http://127.0.0.1:8080/orders
+compose: {app: shop, variable: URL, dependency: stock, upstream_port: 8080}
+experiments:
+  - id: create
+    fault: delay
+    baseline: 201
+    during: 201
+    requests: 1
+    correlate: true
+    field: /accepted
+    value: true
+    write:
+      method: POST
+      body: {sku: sample}
+      capture: /order/id
+      verify: {path: '/orders/{id}', status: 200, field: /paid, value: true}
+"#,
+        )
+        .unwrap();
+        validate(&plan).unwrap();
+        let mut direct = plan.clone();
+        direct.compose = None;
+        assert!(validate(&direct).is_err());
+        let reject = |change: fn(&mut Experiment)| {
+            let mut bad = plan.clone();
+            change(&mut bad.experiments[0]);
+            assert!(validate(&bad).is_err());
+        };
+        reject(|e| e.requests = 2);
+        reject(|e| e.correlate = false);
+        reject(|e| {
+            e.field = None;
+            e.value = None;
+        });
+        reject(|e| e.steps.push(e.checks()[0].clone()));
+        reject(|e| e.write.as_mut().unwrap().method = "GET".into());
+        reject(|e| e.write.as_mut().unwrap().body = Value::Null);
+        reject(|e| e.write.as_mut().unwrap().body = serde_json::json!({"a":"x".repeat(4096)}));
+        reject(|e| e.write.as_mut().unwrap().capture = "/~2".into());
+        reject(|e| e.write.as_mut().unwrap().verify.status = 600);
+        reject(|e| e.write.as_mut().unwrap().verify.field = "bad".into());
+        for path in [
+            "//host/{id}",
+            "/../{id}",
+            "/orders",
+            "/orders/{id}/extra",
+            "/orders/{id}/{id}",
+            "/orders/x{id}",
+        ] {
+            let mut bad = plan.clone();
+            bad.experiments[0].write.as_mut().unwrap().verify.path = path.into();
+            assert!(validate(&bad).is_err(), "{path}");
         }
     }
 

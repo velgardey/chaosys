@@ -1,0 +1,26 @@
+version: 1
+compose:
+  app: checkout
+  variable: PRICING_URL
+  dependency: pricing
+  upstream_port: 48081
+  seed: 17
+target: http://127.0.0.1:48080/orders
+experiments:
+  - id: price-outage
+    fault: http-503
+    requests: 1
+    correlate: true
+    write:
+      method: POST
+      body: {sku: book}
+      capture: /id
+      verify:
+        path: '/orders/{id}'
+        status: 200
+        field: /charges
+        value: 1
+    baseline: 201
+    during: 201
+    field: /ok
+    value: true

@@ -161,6 +161,14 @@ pub fn help() {
     group(
         "Your application",
         &[
+            (
+                "analyze [--ai-preview | --ai]",
+                "Map repository and database hints, optionally request model advice",
+            ),
+            (
+                "prepare --node APP PORT VAR_URL DEP PORT [--build]",
+                "Create a two-file Node lab from trusted sources",
+            ),
             ("discover", "Inventory Compose and OpenAPI files offline"),
             ("setup", "Choose a dependency, request and fault"),
             ("plan", "Review targets and expectations offline"),
@@ -170,6 +178,10 @@ pub fn help() {
             ),
             ("run [ID]", "Explore a plan or a single local experiment"),
             ("test / check", "Check readiness and archive evidence"),
+            (
+                "test --allow-writes",
+                "Authorize a reviewed disposable write and readback",
+            ),
             ("inspect [ID]", "Read the latest lab or exploratory result"),
             ("report [UUID]", "Read a readiness report"),
             ("compare UUID", "Compare a previous check with the latest"),

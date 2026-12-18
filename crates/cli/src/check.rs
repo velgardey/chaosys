@@ -127,7 +127,8 @@ pub fn finish(
             path: plan.path_for(e).into(),
             correlated: e.correlate,
             max_ms: e.max_ms,
-            step_statuses: e.steps.iter().map(|step| step.status).collect(),
+            write_method: e.write.as_ref().map(|w| w.method.clone()),
+            step_statuses: e.checks().iter().map(|step| step.status).collect(),
             row,
         });
     }

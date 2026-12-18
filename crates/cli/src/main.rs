@@ -1,5 +1,6 @@
 mod advisor;
 mod ai_config;
+mod analysis;
 mod archive;
 mod bootstrap;
 mod check;
@@ -13,10 +14,12 @@ mod home;
 mod html;
 mod incidents;
 mod invariants;
+mod inventory;
 #[cfg(any(unix, windows))]
 mod lab;
 mod onboarding;
 mod payments;
+mod recipe;
 mod regression;
 mod replication;
 mod run_report;
@@ -66,8 +69,20 @@ async fn main() -> ExitCode {
         ["setup", "--ai-preview"] => wizard::assisted(true, json).await,
         ["setup", "--ai"] => wizard::assisted(false, json).await,
         ["setup"] => wizard::setup(json).await,
+        ["prepare", "--node", args @ ..] => recipe::prepare(args, json).await,
         ["prepare", args @ ..] => fixture::prepare(args, json),
-        ["regress"] | ["regress", "--record"] => regression::run(words.len() == 2, json).await,
+        ["regress"]
+        | ["regress", "--record"]
+        | ["regress", "--allow-writes"]
+        | ["regress", "--record", "--allow-writes"] => {
+            regression::run(
+                words.contains(&"--record"),
+                json,
+                words.contains(&"--allow-writes"),
+            )
+            .await
+        }
+        ["test" | "check", "--allow-writes"] => compose::approved(json).await,
         ["demo", "replication"] => replication::demo(json).await,
         ["demo", "outage"] => replication::outage(json).await,
         ["demo", "postgres"] => lab::transactions::demo(json).await,
@@ -78,8 +93,12 @@ async fn main() -> ExitCode {
             onboarding::init(rest, json).await
         }
         ["discover"] => onboarding::discover(json),
+        ["analyze", args @ ..] => analysis::run(args, json).await,
         ["compose", action] => compose::dispatch(action, json).await,
-        ["__compose-worker-v1", upstream] => compose::worker(upstream).await,
+        ["__compose-worker-v1", upstream] => compose::worker(upstream, false).await,
+        ["__compose-worker-v1", upstream, "--allow-writes"] => {
+            compose::worker(upstream, true).await
+        }
         // The parent holds the only writer. Even SIGKILL of the CLI closes
         // this pipe, so an orphan cannot keep the simulator ports occupied.
         ["__private-agent"] | ["__private-agent", _] => {

@@ -123,7 +123,9 @@ impl Gate {
                     ));
                     continue;
                 }
-                covered.insert(plan.path_for(e));
+                if e.write.is_none() {
+                    covered.insert(plan.path_for(e));
+                }
                 faults.insert(e.fault.as_str());
             } else if r.verdict == Verdict::Pass {
                 gate.gaps
@@ -182,6 +184,7 @@ mod tests {
             version: 1,
             target: "http://127.0.0.1:47113/health".into(),
             experiments: vec![Experiment {
+                write: None,
                 steps: vec![],
                 id: "availability".into(),
                 fault: "http-503".into(),
@@ -214,6 +217,45 @@ mod tests {
             cleared: Some(true),
         };
         (plan, row)
+    }
+
+    #[test]
+    fn writes_need_follow_up_evidence_but_do_not_cover_get_routes() {
+        let (mut plan, mut row) = exercise();
+        plan.experiments[0].write = Some(serde_yaml::from_str(
+            "method: POST\nbody: {}\ncapture: /id\nverify: {path: '/orders/{id}', status: 200, field: /paid, value: true}"
+        ).unwrap());
+        let routes = ["/orders".into()];
+        for sample in [
+            &mut row.baseline[0],
+            &mut row.during[0],
+            &mut row.recovery[0],
+        ] {
+            sample.steps.push(crate::verification::StepSample {
+                index: 1,
+                expected_status: 200,
+                max_ms: None,
+                status: Some(200),
+                elapsed_ms: 1,
+                assertion: Some(true),
+                error: None,
+            });
+        }
+        let gate = Gate::assess(&plan, std::slice::from_ref(&row), &routes);
+        assert_eq!(gate.uncovered_routes, routes);
+        assert_eq!(gate.gaps.len(), 2);
+        row.during[0].steps[0].assertion = Some(false);
+        row.evaluate(&plan.experiments[0]);
+        assert_eq!(row.verdict, Verdict::Fail);
+        assert!(row.reason.contains("Follow-up GET"));
+        row.verdict = Verdict::Pass;
+        row.during[0].steps.clear();
+        let gate = Gate::assess(&plan, &[row], &routes);
+        assert!(
+            gate.gaps
+                .iter()
+                .any(|gap| gap.contains("pass does not match"))
+        );
     }
 
     #[test]

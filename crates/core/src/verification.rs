@@ -91,6 +91,22 @@ fn fault_reason(samples: &[Sample], e: &Experiment) -> String {
                 e.during
             );
         }
+        if let Some(write) = &e.write {
+            if let Some(limit) = e.max_ms
+                && sample.elapsed_ms > limit
+            {
+                return format!(
+                    "During fault, {} took {} ms and exceeded the {limit} ms deadline",
+                    write.method, sample.elapsed_ms
+                );
+            }
+            if sample.assertion == Some(false) {
+                return "Write JSON assertion failed during fault".into();
+            }
+            if sample.error.is_some() || sample.status.is_none() || sample.assertion.is_none() {
+                return "Incomplete write response or missing capture during fault".into();
+            }
+        }
         if let Some(limit) = e.max_ms
             && let Some(ms) = sample
                 .steps
@@ -101,7 +117,10 @@ fn fault_reason(samples: &[Sample], e: &Experiment) -> String {
         {
             return format!("During fault, GET took {ms} ms and exceeded the {limit} ms deadline");
         }
-        if sample.steps.iter().any(|step| !step.passed()) {
+        if !checks_match(sample, e) {
+            if e.write.is_some() {
+                return "Follow-up GET failed its checks during fault".into();
+            }
             return "A preceding GET failed its checks during fault".into();
         }
         if sample.assertion == Some(false) {
@@ -111,21 +130,25 @@ fn fault_reason(samples: &[Sample], e: &Experiment) -> String {
     "Incomplete or invalid HTTP response during fault".into()
 }
 
+fn checks_match(s: &Sample, e: &Experiment) -> bool {
+    s.steps.len() == e.checks().len()
+        && s.steps
+            .iter()
+            .zip(e.checks())
+            .enumerate()
+            .all(|(i, (actual, step))| {
+                actual.index == i + 1
+                    && actual.expected_status == step.status
+                    && actual.passed()
+                    && actual.max_ms == e.max_ms
+            })
+}
+
 pub fn matches(samples: &[Sample], e: &Experiment, expected: u16) -> bool {
     samples.len() == e.requests as usize
         && samples.iter().all(|s| {
             s.error.is_none()
-                && s.steps.len() == e.steps.len()
-                && s.steps
-                    .iter()
-                    .zip(&e.steps)
-                    .enumerate()
-                    .all(|(i, (actual, step))| {
-                        actual.index == i + 1
-                            && actual.expected_status == step.status
-                            && actual.passed()
-                            && actual.max_ms == e.max_ms
-                    })
+                && checks_match(s, e)
                 && s.status == Some(expected)
                 && s.assertion == e.field.as_ref().map(|_| true)
                 && e.max_ms.is_none_or(|limit| s.elapsed_ms <= limit)

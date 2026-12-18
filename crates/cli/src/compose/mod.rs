@@ -29,7 +29,15 @@ pub async fn dispatch(action: &str, json: bool) -> Result<u8, String> {
 }
 
 pub async fn execute(action: &str, plan: Plan, json: bool) -> Result<u8, String> {
-    execute_with(action, plan, json, None).await
+    execute_with(action, plan, json, None, false).await
+}
+
+pub async fn approved(json: bool) -> Result<u8, String> {
+    let plan = plan::load(Path::new("chaosys.yaml"))?;
+    if plan.compose.is_none() || !plan.experiments.iter().any(|e| e.write.is_some()) {
+        return Err("--allow-writes requires a reviewed Compose write plan.".into());
+    }
+    execute_with("check", plan, json, None, true).await
 }
 
 pub async fn execute_with(
@@ -37,6 +45,7 @@ pub async fn execute_with(
     plan: Plan,
     json: bool,
     regression: Option<crate::regression::Regression>,
+    allow_writes: bool,
 ) -> Result<u8, String> {
     let dir = Path::new(".");
     if !json {
@@ -46,6 +55,10 @@ pub async fn execute_with(
         return Err("Use chaosys compose init, plan, doctor, run or check".into());
     }
 
+    let writes = plan.experiments.iter().any(|e| e.write.is_some());
+    if writes && action != "plan" && !(action == "check" && allow_writes) {
+        return Err("This plan writes synthetic data. Review chaosys plan, then use chaosys test --allow-writes or chaosys regress --allow-writes. Doctor and exploratory runs never send writes.".into());
+    }
     let port = reqwest::Url::parse(&plan.target)
         .ok()
         .and_then(|u| u.port_or_known_default())
@@ -94,10 +107,18 @@ pub async fn execute_with(
     }
     if action == "plan" {
         if json {
+            let mut preview = json!(plan);
+            if let Some(experiments) = preview["experiments"].as_array_mut() {
+                for e in experiments {
+                    if e.get("write").is_some() {
+                        e["write"]["body"] = json!("[redacted]");
+                    }
+                }
+            }
             println!(
                 "{}",
                 json!({"app":prepared.app,"dependency":prepared.dependency,
-                "variable":prepared.variable,"upstream":prepared.upstream,"plan":plan,
+                "variable":prepared.variable,"upstream":prepared.upstream,"plan":preview,
                 "services":services,"internal_network":true,"published_ports":[]})
             );
         } else {
@@ -162,7 +183,7 @@ pub async fn execute_with(
 }
 
 /// Run inside the app network namespace. Revalidate inputs at the process boundary.
-pub async fn worker(upstream: &str) -> Result<u8, String> {
+pub async fn worker(upstream: &str, allow_writes: bool) -> Result<u8, String> {
     let mut input = Vec::new();
     std::io::stdin()
         .take(1024 * 1024 + 1)
@@ -174,6 +195,11 @@ pub async fn worker(upstream: &str) -> Result<u8, String> {
     let (doctor, plan): (bool, Plan) =
         serde_json::from_slice(&input).map_err(|_| "Invalid worker input")?;
     plan::validate(&plan)?;
+    if (doctor || !allow_writes) && plan.experiments.iter().any(|e| e.write.is_some()) {
+        return Err(
+            "Worker requires explicit write permission and cannot write during doctor.".into(),
+        );
+    }
     let mut session = Session::private(Some(upstream)).await?;
     let result = async {
         wait_for_listeners(&plan, upstream).await?;

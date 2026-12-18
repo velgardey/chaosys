@@ -36,16 +36,23 @@ struct Ranking {
 pub(crate) enum Planner {
     Foundry(crate::ai_config::Profile),
     Environment(String),
+    OpenAi(crate::ai_config::Profile),
 }
 
 impl Planner {
     pub fn environment_override() -> bool {
+        Self::legacy()
+            || env::var_os("OPENAI_API_ENDPOINT").is_some()
+            || env::var_os("OPENAI_MODEL_NAME").is_some()
+    }
+
+    fn legacy() -> bool {
         env::var_os("CHAOSYS_AI_URL").is_some() || env::var_os("CHAOSYS_AI_MODEL").is_some()
     }
 
     pub fn destination(&self) -> String {
         match self {
-            Self::Foundry(profile) => profile.endpoint.clone(),
+            Self::Foundry(profile) | Self::OpenAi(profile) => profile.endpoint.clone(),
             Self::Environment(_) => env::var("CHAOSYS_AI_URL")
                 .ok()
                 .and_then(|raw| parse_url(&raw).ok())
@@ -62,8 +69,11 @@ impl Planner {
     }
 
     pub fn load() -> Result<Self, String> {
-        if Self::environment_override() {
+        if Self::legacy() {
             return Ok(Self::Environment(setting("CHAOSYS_AI_MODEL")?));
+        }
+        if Self::environment_override() {
+            return Ok(Self::OpenAi(crate::ai_config::openai_environment()?));
         }
         crate::ai_config::load()?
             .map(Self::Foundry)
@@ -72,15 +82,22 @@ impl Planner {
 
     pub fn model(&self) -> &str {
         match self {
-            Self::Foundry(profile) => &profile.deployment,
+            Self::Foundry(profile) | Self::OpenAi(profile) => &profile.deployment,
             Self::Environment(model) => model,
         }
     }
 
+    pub fn reasoning(&self) -> Option<&str> {
+        match self {
+            Self::Foundry(profile) | Self::OpenAi(profile) => profile.reasoning.as_deref(),
+            Self::Environment(_) => None,
+        }
+    }
+
     pub fn body(&self, mut request: Value) -> Value {
-        if let Self::Foundry(profile) = self {
+        if !matches!(self, Self::Environment(_)) {
             request["max_completion_tokens"] = json!(4096);
-            if let Some(effort) = &profile.reasoning {
+            if let Some(effort) = self.reasoning() {
                 request["reasoning_effort"] = json!(effort);
             }
         }
@@ -89,6 +106,10 @@ impl Planner {
 
     pub async fn complete(&self, body: Value) -> Result<String, String> {
         let (url, key) = match self {
+            Self::OpenAi(profile) => (
+                parse_url(&profile.endpoint)?,
+                crate::ai_config::environment_key()?,
+            ),
             Self::Foundry(profile) => (parse_url(&profile.endpoint)?, profile.key()?),
             Self::Environment(_) => (
                 parse_url(&setting("CHAOSYS_AI_URL")?)?,
@@ -147,9 +168,21 @@ async fn complete(url: Url, key: String, request: Value) -> Result<String, Strin
     if request.to_string().len() > 16 * 1024 {
         return Err("AI request exceeds 16 KiB. Use offline setup.".into());
     }
-    let client = Client::builder()
+    let builder = Client::builder();
+    // Linux development environments may use a managed HTTPS gateway.
+    // Trust only the system bundle in addition to the embedded WebPKI roots.
+    #[cfg(target_os = "linux")]
+    let builder = if let Ok(pem) = std::fs::read("/etc/ssl/certs/ca-certificates.crt") {
+        reqwest::Certificate::from_pem_bundle(&pem)
+            .map_err(|_| "Cannot parse the system CA bundle")?
+            .into_iter()
+            .fold(builder, reqwest::ClientBuilder::add_root_certificate)
+    } else {
+        builder
+    };
+    let client = builder
         .redirect(Policy::none())
-        .timeout(Duration::from_secs(60))
+        .timeout(Duration::from_secs(150))
         .build()
         .map_err(|_| "could not create the AI planner client".to_string())?;
     let mut response = client
@@ -158,7 +191,15 @@ async fn complete(url: Url, key: String, request: Value) -> Result<String, Strin
         .json(&request)
         .send()
         .await
-        .map_err(|_| "AI planner request failed".to_string())?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                "AI planner timed out"
+            } else if e.is_connect() {
+                "AI planner connection failed. Check network and trusted certificates."
+            } else {
+                "AI planner request failed"
+            }
+        })?;
     if !response.status().is_success() {
         return Err(format!("AI planner returned HTTP {}", response.status()));
     }

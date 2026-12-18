@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 
 const DEST: &str = "chaosys-lab";
 
-fn generate(root: &Path, args: &[&str]) -> Result<(), String> {
+pub(crate) fn generate(root: &Path, args: &[&str]) -> Result<(), String> {
     let [app, app_port, variable, upstream, upstream_port] = args else {
         return Err(
             "Usage: chaosys prepare APP_IMAGE APP_PORT VARIABLE_URL DEP_IMAGE DEP_PORT".into(),

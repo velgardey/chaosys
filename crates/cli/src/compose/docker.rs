@@ -11,6 +11,7 @@ impl Project {
         signals: &mut Signals,
         prepared: &Prepared,
         input: &[u8],
+        writes: bool,
         json: bool,
     ) -> Result<Value, String> {
         if !json {
@@ -40,7 +41,8 @@ impl Project {
         drop(startup);
 
         let _worker = (!json).then(|| Spinner::start("Running Compose lab"));
-        self.worker(signals, &prepared.upstream, input).await
+        self.worker(signals, &prepared.upstream, input, writes)
+            .await
     }
 
     async fn worker(
@@ -48,6 +50,7 @@ impl Project {
         signals: &mut Signals,
         upstream: &str,
         input: &[u8],
+        writes: bool,
     ) -> Result<Value, String> {
         let mut command = self.compose();
         command
@@ -61,8 +64,9 @@ impl Project {
                 "chaosys-cli",
                 "__compose-worker-v1",
                 upstream,
-                "--json",
             ])
+            .args(writes.then_some("--allow-writes"))
+            .arg("--json")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
         let (ok, output) = invoke(&mut command, Some(signals), Some(input), WORKER_TIMEOUT).await?;
@@ -89,6 +93,9 @@ pub async fn execute(
         .map_err(|_| "Could not serialize the Compose worker plan.")?;
     let project = Project::new(&prepared.document, json)?;
     let mut signals = Signals::new()?;
-    let result = project.run(&mut signals, prepared, &input, json).await;
+    let writes = plan.experiments.iter().any(|e| e.write.is_some());
+    let result = project
+        .run(&mut signals, prepared, &input, writes, json)
+        .await;
     project.finish(result, json).await
 }

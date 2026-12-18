@@ -60,8 +60,11 @@ pub enum Regression {
     },
 }
 
-pub async fn run(record: bool, json: bool) -> Result<u8, String> {
+pub async fn run(record: bool, json: bool, allow_writes: bool) -> Result<u8, String> {
     let plan = plan::load(Path::new("chaosys.yaml"))?;
+    if allow_writes && !plan.experiments.iter().any(|e| e.write.is_some()) {
+        return Err("--allow-writes requires a reviewed Compose write plan.".into());
+    }
     let mode = if record {
         if fs::symlink_metadata(PIN).is_ok() {
             return Err(format!(
@@ -87,7 +90,7 @@ pub async fn run(record: bool, json: bool) -> Result<u8, String> {
         }
     };
     if plan.compose.is_some() {
-        compose::execute_with("check", plan, json, Some(mode)).await
+        compose::execute_with("check", plan, json, Some(mode), allow_writes).await
     } else {
         check::execute(plan, json, Some(mode)).await
     }

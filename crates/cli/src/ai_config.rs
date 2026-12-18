@@ -45,6 +45,10 @@ fn resource(input: &str) -> Result<String, String> {
 impl Settings {
     fn validate(&self) -> Result<(), String> {
         resource(&self.endpoint)?;
+        self.validate_options()
+    }
+
+    fn validate_options(&self) -> Result<(), String> {
         if !(1..=128).contains(&self.deployment.len())
             || !self
                 .deployment
@@ -180,6 +184,37 @@ mod storage {
     }
 }
 
+pub fn openai_environment() -> Result<Profile, String> {
+    let base = env::var("OPENAI_API_ENDPOINT").map_err(|_| "Set OPENAI_API_ENDPOINT.")?;
+    let endpoint = if matches!(
+        base.trim_end_matches('/'),
+        "https://api.openai.com" | "https://api.openai.com/v1"
+    ) {
+        "https://api.openai.com/v1/chat/completions".into()
+    } else {
+        format!("{}/openai/v1/chat/completions", resource(&base)?)
+    };
+    let settings = Settings {
+        endpoint,
+        deployment: env::var("OPENAI_MODEL_NAME").map_err(|_| "Set OPENAI_MODEL_NAME.")?,
+        reasoning_effort: env::var("OPENAI_REASONING_EFFORT")
+            .ok()
+            .filter(|v| !v.is_empty()),
+        saved_key: false,
+    };
+    settings.validate_options()?;
+    Ok(Profile {
+        endpoint: settings.endpoint,
+        deployment: settings.deployment,
+        reasoning: settings.reasoning_effort,
+        saved_key: false,
+    })
+}
+
+pub fn environment_key() -> Result<String, String> {
+    valid_key(env::var("OPENAI_API_KEY").map_err(|_| "Set OPENAI_API_KEY to use this deployment.")?)
+}
+
 pub fn load() -> Result<Option<Profile>, String> {
     let bytes = match storage::read(&config_dir()?, SETTINGS) {
         Ok(bytes) => bytes,
@@ -295,15 +330,22 @@ pub fn dispatch(args: &[&str], json: bool) -> Result<u8, String> {
         ["show"] if crate::suggest::Planner::environment_override() => {
             let planner = crate::suggest::Planner::load()?;
             let destination = planner.destination();
+            let key_source = if matches!(planner, crate::suggest::Planner::OpenAi(_)) {
+                "OPENAI_API_KEY"
+            } else {
+                KEY_ENV
+            };
+            let effort = planner.reasoning();
             if json {
                 println!(
                     "{}",
-                    serde_json::json!({"source":"environment","destination":destination,"deployment":planner.model(),"key_source":KEY_ENV})
+                    serde_json::json!({"source":"environment","destination":destination,"deployment":planner.model(),"key_source":key_source,"reasoning_effort":effort})
                 );
             } else {
                 crate::ui::step("Destination", &destination);
                 crate::ui::step("Deployment", planner.model());
-                crate::ui::step("Key source", KEY_ENV);
+                crate::ui::step("Key source", key_source);
+                crate::ui::step("Reasoning", effort.unwrap_or("model default"));
             }
         }
         ["show"] => match load()? {

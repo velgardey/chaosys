@@ -142,7 +142,14 @@ article,aside{break-inside:avoid}h2{break-after:avoid}}
             text(&row["fault"])
         )
         .unwrap();
-        if !items(&row["step_statuses"]).is_empty() {
+        if row["write_method"].is_string() {
+            write!(
+                out,
+                "<small>{} · GET readback</small>",
+                text(&row["write_method"])
+            )
+            .unwrap();
+        } else if !items(&row["step_statuses"]).is_empty() {
             write!(
                 out,
                 "<small>{} preceding GETs per sample</small>",

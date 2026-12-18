@@ -28,7 +28,8 @@ with tempfile.TemporaryDirectory() as work:
     # Use a disposable profile and an offline preview. No API key is needed.
     profile = Path(work).resolve() / "settings"
     env = dict(os.environ, XDG_CONFIG_HOME=str(profile), APPDATA=str(profile))
-    for key in ("CHAOSYS_AI_URL", "CHAOSYS_AI_KEY", "CHAOSYS_AI_MODEL"):
+    for key in ("CHAOSYS_AI_URL", "CHAOSYS_AI_KEY", "CHAOSYS_AI_MODEL",
+                "OPENAI_API_ENDPOINT", "OPENAI_MODEL_NAME", "OPENAI_API_KEY", "OPENAI_REASONING_EFFORT"):
         env.pop(key, None)
     subprocess.run([binary, "config", "ai"], env=env, cwd=example, check=True, timeout=15,
                    input="https://sample.openai.azure.com\ntest-model\nlow\nn\n", text=True)

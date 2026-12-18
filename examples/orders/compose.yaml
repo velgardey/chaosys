@@ -1,0 +1,13 @@
+name: orders-demo
+services:
+  checkout:
+    image: chaosys-orders-checkout:local
+    depends_on:
+      pricing: {condition: service_started}
+    expose: [48080]
+    environment:
+      PRICING_URL: http://pricing:48081
+      DEDUPLICATE_RETRIES: 'off'
+  pricing:
+    image: chaosys-orders-pricing:local
+    expose: [48081]

@@ -81,6 +81,7 @@ impl Advisor {
             .map(|(i, p)| json!({"index": i, "kind": category(p)}))
             .collect();
         let context = json!({
+            "repository": crate::inventory::scan(std::path::Path::new("."))?.summary(),
             "dependencies": dependencies,
             "get_routes": routes,
             "fault_ids": CATALOG.iter().map(|f| f.id).collect::<Vec<_>>()
@@ -91,13 +92,29 @@ impl Advisor {
             "indexes from the given lists and ranked_fault_ids, a nonempty ordered subset of the supplied ",
             "fault IDs without duplicates. No other keys."
         );
-        let body = planner.body(json!({
+        let mut body = planner.body(json!({
             "model": planner.model(),
             "messages": [
                 {"role": "system", "content": instructions},
                 {"role": "user", "content": context.to_string()}
             ]
         }));
+        // Constrain field names at generation time on OpenAI v1. Local
+        // validation still owns index bounds, uniqueness and fault membership.
+        if !matches!(planner, Planner::Environment(_)) {
+            body["response_format"] = json!({
+                "type":"json_schema",
+                "json_schema":{"name":"setup_proposal","strict":true,"schema":{
+                    "type":"object","additionalProperties":false,
+                    "required":["dependency","route","ranked_fault_ids"],
+                    "properties":{
+                        "dependency":{"type":"integer"},
+                        "route":{"type":"integer"},
+                        "ranked_fault_ids":{"type":"array","items":{"type":"string","enum":context["fault_ids"]}}
+                    }
+                }}
+            });
+        }
         Ok(Self {
             planner,
             paths,

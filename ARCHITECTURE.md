@@ -104,7 +104,11 @@ The [application map](crates/core/src/application.rs) records static hints and t
 
 The [onboarding CLI](crates/cli/src/onboarding.rs) pins the caller, environment key, upstream service and port in a version 1 plan. The host resolves this binding again before each run and rejects destination drift. An optional numeric seed is passed to the caller. A single selected link keeps the fault attributable while other services can serve control requests.
 
-Ordered GET steps are evaluated before every final request. Only the final request carries its correlation ID. A successful control step cannot substitute for a missing fault hit. Hosts retain status, timing and assertion results without saving response bodies. The plan hash includes steps and binding, but does not establish image identity.
+The CLI inventory separates local file and schema evidence from its summary of counts and fixed labels. The advisor can choose local indexes and rank known faults. Analysis advice has no executor. The generated Node recipe builds snapshots of two selected files in separate contexts, without running repository build scripts.
+
+A Compose write experiment uses one traced mutation per phase and a separate untraced GET to verify the captured resource. Its readback occupies the sample's single verification step. The engine requires both the write assertion and that step. A failed capture cannot pass. Reports retain the method and check outcomes. Write paths do not count toward static GET coverage.
+
+For read workflows, ordered GET steps are evaluated before every final request. Only the final request carries its correlation ID. A successful control step cannot substitute for a missing fault hit. Hosts retain status, timing and assertion results without saving response bodies. The plan hash includes steps and binding, but does not establish image identity.
 
 The static [planner](crates/core/src/compose.rs) constructs a fresh document from an allowlist. The original file is never submitted to Docker. The [host runner](crates/cli/src/compose/docker.rs) validates the generated document, checks local images, creates a unique project and starts a worker in the application's network namespace. The worker reads the plan from stdin and revalidates it before starting the private agent. Only the host can invoke Docker, read external evidence or archive reports.
 

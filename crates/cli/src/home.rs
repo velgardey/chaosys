@@ -26,6 +26,7 @@ pub async fn run(json: bool) -> Result<u8, String> {
             "12  setup --ai",
             "Review the AI request before deciding to send",
         ),
+        ("13  analyze", "Map repository and schema hints offline"),
         (" 0  quit", "Exit without changes"),
     ] {
         ui::menu_item(label, detail);
@@ -53,8 +54,9 @@ pub async fn run(json: bool) -> Result<u8, String> {
             "10" => return ai_config::dispatch(&["show"], false),
             "11" => return ai_config::dispatch(&["ai"], false),
             "12" => return wizard::assisted(false, false).await,
+            "13" => return crate::analysis::run(&[], false).await,
             _ => {
-                ui::step("Try again", "Choose a number from 0 to 12");
+                ui::step("Try again", "Choose a number from 0 to 13");
                 continue;
             }
         };

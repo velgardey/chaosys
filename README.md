@@ -16,6 +16,12 @@ For optional [Azure Foundry assistance](docs/foundry.md), run `chaosys config ai
 
 Try [database recovery exercises](docs/shop.md#transaction-failures-and-primary-outage) with `chaosys demo postgres` and `chaosys demo outage`. They run against disposable containers.
 
+## Understand a new repository
+
+Run `chaosys analyze` offline for framework, database and workflow hints. Use `chaosys analyze --json` to inspect the local evidence. Review `chaosys analyze --ai-preview` before running `chaosys analyze --ai` for suggested invariants and fault priorities. The CLI recognizes [OpenAI and Azure deployment settings](docs/foundry.md). Analysis never starts an experiment.
+
+For a project without containers, try [building two standalone Node services](docs/onboarding.md#build-two-standalone-node-services). For stateful checks, try [the checkout example](docs/onboarding.md#verify-a-write-by-reading-it-back). It exposes a duplicate charge hidden behind HTTP 201 and checks that a repair survives regression testing.
+
 ## Bring your own Compose application
 
 Run `chaosys discover` in a project directory to see services, ports, declared health checks and possible dependency links. It works offline and explains when an isolated test requires a smaller fixture. For a [supported application](docs/compose.md#compatibility-limits), use the desktop bundle or build the worker once with `sh scripts/build-cli.sh` from this checkout. Then run these commands in your private test directory.

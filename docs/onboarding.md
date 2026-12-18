@@ -116,3 +116,33 @@ This creates a new directory and refuses to replace one. It ignores repository b
 Run `chaosys regress --record` to execute the reviewed plan and pin its first passing result. Rebuild the local application image after changes. Use `chaosys regress --json` in subsequent runs. Exit 0 means the configured checks passed without detected coverage changes. Exit 1 indicates a failed contract and 2 indicates missing evidence, coverage drift or an execution error. The comparison covers experiment verdicts, discovered GET routes, discovery completeness and passing counts in imported suites. It cannot identify renamed tests with unchanged counts or generate application source tests.
 
 Keep both `.chaosys/baseline.json` and `.chaosys/runs/<baseline_run_id>/report.json` in trusted private storage when moving between CI workspaces. The checksum catches accidental edits. Anyone with write access can replace both files. A changed plan requires review. To intentionally replace the baseline, move the old pin to a safe location and record a new passing run.
+
+## Build two standalone Node services
+
+From a fresh directory containing copies of `examples/compose/catalog.ts` and `pricing.ts`, with a local `node:24-alpine` image and matching Chaosys worker available, run
+
+```sh
+chaosys prepare --node catalog.ts 48080 PRICING_URL pricing.ts 48081 --build
+cd chaosys-lab
+chaosys init --compose --path /catalog --trace --assert /price_cents 10000
+chaosys test
+```
+
+The sample loses the price during faults. Expect FAIL. Omit `--build` to review generated contexts and build instructions first. Use trusted standalone .js, .mjs or .ts files in the current directory, up to 4 MiB each. The app must listen on loopback and call the upstream through the specified environment variable. The dependency must listen on the container network. No package installation or external source files are included. Generated contexts and image tags persist locally.
+
+## Verify a write by reading it back
+
+From the repository root with the matching worker and local Node image available, run `python3 scripts/check-orders.py`. It builds the two example images, runs the defective and repaired checkouts, records a passing baseline and reintroduces the defect. All transactions use a disposable SQLite ledger.
+
+To inspect the defective version after building the images, run
+
+```sh
+cd examples/orders
+chaosys plan
+chaosys test --allow-writes
+chaosys report
+```
+
+Expect FAIL. The pricing outage triggers a retry. Checkout still returns 201 but the follow-up GET counts two charges. Change `DEDUPLICATE_RETRIES` to `'on'` in the example Compose file and rerun. Record the passing result with `chaosys regress --record --allow-writes`. Compare later with `chaosys regress --allow-writes`.
+
+Adapt the [reviewed YAML](../examples/orders/chaosys.yaml) manually. Guided setup creates GET plans. Use one traced POST, PUT, PATCH or DELETE per phase with a synthetic JSON object up to 4096 bytes, a response assertion and a capture pointer. Each phase gets a fresh Idempotency-Key. The captured ID must be an unsigned integer or a short safe segment. The verification path ends in `/{id}` and is read immediately on the same application. There is no polling for eventual consistency. Choose a read that independently exposes persisted state. A receipt that repeats the original response cannot prove ledger correctness. Doctor and exploratory runs refuse write plans.

@@ -22,6 +22,8 @@ jobs:
       - run: python3 scripts/check-extended.py
       - run: python3 scripts/check-compose-interrupt.py
       - run: python3 scripts/check-storefront.py
+      - run: python3 scripts/check-orders.py
+      - run: python3 scripts/check-recipe.py
       - run: ./demo.sh
       - run: ./incidents.sh --json
       - run: python3 scripts/check-shop.py
