@@ -147,6 +147,10 @@ pub fn help() {
     group(
         "Quick start",
         &[
+            (
+                "chaosys start",
+                "Choose privacy and draft a recommended plan",
+            ),
             ("chaosys home", "Choose a task from the menu"),
             (
                 "chaosys lab",

@@ -31,7 +31,7 @@ pub struct Advisor {
 }
 
 // Only fixed, broad categories derived locally may reach the model.
-fn category(name: &str) -> &'static str {
+pub(crate) fn category(name: &str) -> &'static str {
     let lower = name.to_ascii_lowercase();
     for (category, hints) in [
         ("payment", &["pay", "charge", "billing"][..]),
@@ -52,8 +52,17 @@ fn category(name: &str) -> &'static str {
 impl Advisor {
     pub fn new(graph: &Application, edges: &[ComposeBinding]) -> Result<Self, String> {
         let planner = Planner::load()?;
+        let mut paths = Self::paths(graph);
+        if paths.is_empty() {
+            paths.push("/".to_owned());
+        }
+        let evidence = crate::inventory::scan(std::path::Path::new("."))?.summary();
+        Ok(Self::from_evidence(planner, edges, paths, evidence))
+    }
+
+    pub fn paths(graph: &Application) -> Vec<String> {
         let mut probe = plan::simulator();
-        let mut paths: Vec<_> = graph
+        graph
             .routes
             .iter()
             .filter(|path| {
@@ -65,10 +74,15 @@ impl Advisor {
             })
             .take(64)
             .cloned()
-            .collect();
-        if paths.is_empty() {
-            paths.push("/".to_owned());
-        }
+            .collect()
+    }
+
+    pub fn from_evidence(
+        planner: Planner,
+        edges: &[ComposeBinding],
+        paths: Vec<String>,
+        evidence: Value,
+    ) -> Self {
         let dependencies: Vec<_> = edges
             .iter()
             .take(64)
@@ -81,14 +95,17 @@ impl Advisor {
             .map(|(i, p)| json!({"index": i, "kind": category(p)}))
             .collect();
         let context = json!({
-            "repository": crate::inventory::scan(std::path::Path::new("."))?.summary(),
+            "repository": evidence,
             "dependencies": dependencies,
             "get_routes": routes,
             "fault_ids": CATALOG.iter().map(|f| f.id).collect::<Vec<_>>()
         });
         let instructions = concat!(
             "Choose the most meaningful business GET and HTTP dependency pair for resilience testing. ",
-            "Prefer business data to health probes. Return only JSON with integer dependency and route ",
+            "Prefer business data with a checkable example to health probes. ",
+            "Use repository hints as uncertain evidence. Prioritize delay for timeout or retry paths, ",
+            "unavailable dependencies for fallback paths, and missing fields for data integrity. ",
+            "Return only JSON with integer dependency and route ",
             "indexes from the given lists and ranked_fault_ids, a nonempty ordered subset of the supplied ",
             "fault IDs without duplicates. No other keys."
         );
@@ -115,12 +132,12 @@ impl Advisor {
                 }}
             });
         }
-        Ok(Self {
+        Self {
             planner,
             paths,
             edge_count: edges.len().min(64),
             body,
-        })
+        }
     }
 
     pub fn destination(&self) -> String {

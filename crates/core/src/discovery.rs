@@ -15,6 +15,7 @@ use std::{
 };
 
 const MAX_BYTES: u64 = 256 * 1024;
+const OPENAPI_FILES: &[&str] = &["openapi.yaml", "openapi.yml", "openapi.json"];
 
 #[derive(Debug, Default, Serialize)]
 pub struct Inventory {
@@ -275,9 +276,7 @@ impl Inventory {
 
     fn openapi(&mut self, spec: OpenApi) {
         self.incomplete_routes = true;
-        let version: Vec<_> = spec.openapi.split('.').collect();
-        if !matches!(version.as_slice(), ["3", minor, patch] if minor.parse::<u32>().is_ok() && patch.parse::<u32>().is_ok())
-        {
+        if !openapi_v3(&spec.openapi) {
             self.warnings.push("Only OpenAPI 3.x is supported.".into());
             return;
         }
@@ -313,6 +312,18 @@ impl Inventory {
     }
 }
 
+fn openapi_v3(version: &str) -> bool {
+    let parts: Vec<_> = version.split('.').collect();
+    matches!(parts.as_slice(), ["3", minor, patch] if minor.parse::<u32>().is_ok() && patch.parse::<u32>().is_ok())
+}
+
+/// Read inline contract examples using the same file selection and size limit
+/// as route discovery. The document may contain secrets. Keep it local.
+pub fn openapi_document(dir: &Path) -> Option<serde_json::Value> {
+    let doc: serde_json::Value = first(dir, OPENAPI_FILES).ok()??;
+    openapi_v3(doc["openapi"].as_str()?).then_some(doc)
+}
+
 pub fn discover(dir: &Path) -> Result<Inventory, String> {
     discover_with(dir, |_| {})
 }
@@ -342,7 +353,7 @@ pub(crate) fn discover_with(
         Err(message) => inventory.warnings.push(message),
     }
     inventory.incomplete_routes = true;
-    match first(dir, &["openapi.yaml", "openapi.yml", "openapi.json"]) {
+    match first(dir, OPENAPI_FILES) {
         Ok(Some(spec)) => inventory.openapi(spec),
         Ok(None) => inventory.warnings.push("No OpenAPI file found.".into()),
         Err(message) => inventory.warnings.push(message),

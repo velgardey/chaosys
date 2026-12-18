@@ -8,3 +8,12 @@ paths:
       responses:
         '200':
           description: Product details including price in cents
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [price_cents]
+                properties:
+                  price_cents:
+                    type: integer
+                    example: 10000

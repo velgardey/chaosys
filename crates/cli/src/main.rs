@@ -5,6 +5,7 @@ mod archive;
 mod bootstrap;
 mod check;
 mod compose;
+mod contract;
 #[cfg(any(unix, windows))]
 mod docker;
 mod engine;
@@ -24,13 +25,14 @@ mod regression;
 mod replication;
 mod run_report;
 mod session;
+mod start;
 mod suggest;
 mod ui;
 mod wizard;
 mod workflow;
 mod workload;
 
-use std::{env, process::ExitCode};
+use std::{env, io::IsTerminal, process::ExitCode};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -41,6 +43,15 @@ async fn main() -> ExitCode {
     }
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let result = match words.as_slice() {
+        [] if !json
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+            && std::io::stderr().is_terminal()
+            && env::var_os("CI").is_none() =>
+        {
+            start::run(false).await
+        }
+        ["start"] => start::run(json).await,
         [] | ["help" | "--help" | "-h"] | ["demo", "payments", "--help" | "-h"] => {
             ui::help();
             return ExitCode::SUCCESS;

@@ -104,6 +104,8 @@ The [application map](crates/core/src/application.rs) records static hints and t
 
 The [onboarding CLI](crates/cli/src/onboarding.rs) pins the caller, environment key, upstream service and port in a version 1 plan. The host resolves this binding again before each run and rejects destination drift. An optional numeric seed is passed to the caller. A single selected link keeps the fault attributable while other services can serve control requests.
 
+The interactive entry point in `start.rs` requests per-session scan scope before reading the project. `inventory.rs` budgets optional lexical source inspection after manifest and schema reads. `contract.rs` extracts selected synthetic example values locally. Project hints and indexed choices go through the advisor only with separate consent. The local and assisted paths share plan validation and the same Compose executor. An unsupported graph can receive advisory analysis without producing an executable draft.
+
 The CLI inventory separates local file and schema evidence from its summary of counts and fixed labels. The advisor can choose local indexes and rank known faults. Analysis advice has no executor. The generated Node recipe builds snapshots of two selected files in separate contexts, without running repository build scripts.
 
 A Compose write experiment uses one traced mutation per phase and a separate untraced GET to verify the captured resource. Its readback occupies the sample's single verification step. The engine requires both the write assertion and that step. A failed capture cannot pass. Reports retain the method and check outcomes. Write paths do not count toward static GET coverage.

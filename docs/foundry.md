@@ -2,6 +2,10 @@
 
 Use a deployment that supports the Azure OpenAI v1 Chat Completions API and bearer API-key authentication. Check your deployment in the [Foundry portal](https://ai.azure.com/) under **Models + endpoints**. Copy the resource endpoint and the exact deployment name. A deployment can have a name different from its underlying model. The examples below use a fictional resource and deployment. Chaosys has no bundled subscription or Azure credentials.
 
+## Recommended workflow
+
+Run `chaosys start` and choose **4** for local source inspection and optional model guidance. Choose **3** to omit source inspection. Read the [privacy choices](onboarding.md#privacy-first-start) before approving a request. The planner uses your configured model and reasoning effort. It sends one bounded prompt for both candidate selection and fault ordering. Unsupported projects get advisory guidance instead. Invalid answers, missing credentials and connection failures leave the local path available. No automatic retry or additional model request follows. Reuse saved YAML for repeat runs without paying for planning again.
+
 ## Configure once per user
 
 Run `chaosys config ai`, or choose **Configure optional AI** from `chaosys home`. Answer the prompts.

@@ -20,6 +20,15 @@ def check_terminal(folder, **extra):
 
 
 with tempfile.TemporaryDirectory() as work:
+    # A real terminal enters the privacy gate. An empty answer exits before scanning.
+    for ci in (False, True):
+        screen = subprocess.check_output(
+            ["script", "-qec", "chaosys", "/dev/null"], input="\n", cwd=work,
+            env={**env, **({"CI": "true"} if ci else {})}, timeout=10, text=True,
+        )
+        assert ("Privacy for this session" in screen) == (not ci)
+        assert "Discovery  /  local evidence" not in screen
+        assert not list(Path(work).iterdir())
     interactive = check_terminal(work)
     assert "⠋" in interactive and "⠙" in interactive and "4/4 passed" in interactive
     assert "━━━━━━━━━━" in interactive and "\033[" in interactive

@@ -77,6 +77,18 @@ pub(crate) struct Options {
     ai: Option<AiMode>,
 }
 
+impl Options {
+    pub fn recommended(assertion: Option<(String, Value)>) -> Self {
+        // Require trace evidence at runtime for any proposed business check.
+        Self {
+            trace: assertion.is_some(),
+            extended: assertion.is_some(),
+            assertion,
+            ..Self::default()
+        }
+    }
+}
+
 enum AiMode {
     Preview,
     Rank,

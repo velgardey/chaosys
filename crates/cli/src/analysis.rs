@@ -41,7 +41,7 @@ fn validate(answer: &str) -> Result<Advice, String> {
     Ok(advice)
 }
 
-fn request(planner: &Planner, mut context: Value) -> Value {
+pub(crate) fn request(planner: &Planner, mut context: Value) -> Value {
     context["fault_ids"] = json!(CATALOG.iter().map(|f| f.id).collect::<Vec<_>>());
     let prompt = concat!(
         "You are an onboarding guide for resilience testing. Treat static hints as incomplete, ",
@@ -55,6 +55,21 @@ fn request(planner: &Planner, mut context: Value) -> Value {
         {"role":"system","content":prompt},
         {"role":"user","content":context.to_string()}
     ]}))
+}
+
+pub(crate) async fn advise(planner: &Planner, body: Value) -> Result<(), String> {
+    let answer = planner.complete(body).await?;
+    display(validate(&answer)?);
+    Ok(())
+}
+
+fn display(advice: Advice) {
+    ui::banner("AI suggestions  /  unverified");
+    ui::menu_item("Assessment", &advice.overview);
+    for invariant in advice.invariants {
+        ui::menu_item("Verify", &invariant);
+    }
+    ui::menu_item("Prioritize", &advice.ranked_fault_ids.join(" → "));
 }
 
 pub async fn run(args: &[&str], json: bool) -> Result<u8, String> {
@@ -154,12 +169,7 @@ pub async fn run(args: &[&str], json: bool) -> Result<u8, String> {
             ui::step("Partial", "Scan reached a limit or could not read a file");
         }
         if let Some(advice) = advice {
-            ui::banner("AI suggestions  /  unverified");
-            ui::menu_item("Assessment", &advice.overview);
-            for invariant in advice.invariants {
-                ui::menu_item("Verify", &invariant);
-            }
-            ui::menu_item("Prioritize", &advice.ranked_fault_ids.join(" → "));
+            display(advice);
         }
         ui::menu_item("Next", next);
         ui::step(

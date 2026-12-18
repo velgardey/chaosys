@@ -36,6 +36,11 @@ with tempfile.TemporaryDirectory() as tmp:
     # First dependency, discovered GET, assertion, trace, full suite, save, skip run.
     subprocess.run([binary, "setup"], cwd=lab, input="1\n\n/price_cents\n10000\ny\n14\ny\nn\n",
                    text=True, check=True, timeout=10)
+    # The privacy-first local flow should infer the same twelve checks from the contract.
+    manual = (lab / "chaosys.yaml").read_bytes()
+    (lab / "chaosys.yaml").rename(lab / "manual.yaml")
+    subprocess.run([binary, "start"], cwd=lab, input="1\ns\n", text=True, check=True, timeout=10)
+    assert (lab / "chaosys.yaml").read_bytes() == manual
     verify("FAIL")
     config = lab / "compose.yaml"
     config.write_text(config.read_text().replace("'off'", "'on'"))

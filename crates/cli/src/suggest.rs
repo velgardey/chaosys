@@ -182,6 +182,7 @@ async fn complete(url: Url, key: String, request: Value) -> Result<String, Strin
     };
     let client = builder
         .redirect(Policy::none())
+        .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(150))
         .build()
         .map_err(|_| "could not create the AI planner client".to_string())?;
