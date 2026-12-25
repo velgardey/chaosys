@@ -30,14 +30,20 @@ impl Project {
         crate::bootstrap::ensure_images(self, signals, services, json).await?;
 
         let startup = (!json).then(|| Spinner::start("Starting isolated Compose lab"));
-        check(
-            Some(signals),
+        // Creating containers from large images can outlive a short CLI check,
+        // especially with Docker's copy-based vfs driver.
+        let (started, _) = invoke(
             self.compose()
                 .args(["up", "-d", "--pull", "never", "--no-build"])
                 .args(services.keys().filter(|name| *name != "chaosys-cli")),
-            "Docker Compose could not start the lab.",
+            Some(signals),
+            None,
+            Duration::from_secs(120),
         )
         .await?;
+        if !started {
+            return Err("Docker Compose could not start the lab.".into());
+        }
         drop(startup);
 
         let _worker = (!json).then(|| Spinner::start("Running Compose lab"));

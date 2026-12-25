@@ -159,7 +159,7 @@ pub fn target_with_path(target: &str, path: &str) -> String {
     )
 }
 
-fn valid_local_path(path: &str) -> bool {
+pub(crate) fn valid_local_path(path: &str) -> bool {
     !path.contains('%') && path.strip_prefix('/').is_some_and(valid_path_tail)
 }
 

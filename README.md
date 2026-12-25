@@ -22,6 +22,8 @@ For optional [Azure Foundry assistance](docs/foundry.md), run `chaosys config ai
 
 Try [database recovery exercises](docs/shop.md#transaction-failures-and-primary-outage) with `chaosys demo postgres` and `chaosys demo outage`. They run against disposable containers.
 
+Use the [cluster controls](docs/clusters.md) to measure Redis Sentinel quorum and Kubernetes service availability, or require specific route and fault pairs in your application readiness checks.
+
 ## Understand a new repository
 
 Run `chaosys analyze` offline for framework, database and workflow hints. Use `chaosys analyze --json` to inspect the local evidence. Review `chaosys analyze --ai-preview` before running `chaosys analyze --ai` for suggested invariants and fault priorities. The CLI recognizes [OpenAI and Azure deployment settings](docs/foundry.md). Analysis never starts an experiment.

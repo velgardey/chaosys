@@ -66,3 +66,7 @@ The shop script builds trusted local sources and may download dependencies. It u
 A PostgreSQL session holds the lock for roughly 15 seconds and Redis expires the stale or wrong-type entry after 15 seconds even if the CLI disappears. Expiry does not remove the project or reverse application writes. Follow the project-specific cleanup instructions above after a hard interruption.
 
 Offline invariant reports include rule names, field names and observed values. Use synthetic or sanitized facts from a trusted source. A policy PASS cannot authenticate a report or its producer.
+
+## Cluster labs
+
+Use the Redis Sentinel exercise only with its disposable Compose project and synthetic data. The script prints its unique project name to stderr. After a hard interruption verify that exact project before running `docker compose -p PROJECT -f examples/quorum/compose.yaml down -v`. No ports are published. The pod exercise is scoped to a fresh GitHub-hosted VM, a disposable kind cluster and a unique namespace. Creating kind requires a trusted Docker daemon. Never substitute a shared kubeconfig or a production cluster. Download measurements only from trusted runs.

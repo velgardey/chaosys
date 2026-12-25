@@ -1,0 +1,51 @@
+# No published ports or external connections. Keep this lab disposable.
+x-node: &node
+  image: redis:7.4-alpine
+  pull_policy: never
+  user: redis
+  working_dir: /tmp
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  healthcheck:
+    test: ["CMD", "redis-cli", "PING"]
+    interval: 1s
+    timeout: 2s
+    retries: 20
+
+x-sentinel: &sentinel
+  <<: *node
+  depends_on:
+    primary: {condition: service_healthy}
+  # Preserve Sentinel's rewritten config and identity across stop/start.
+  command:
+    - sh
+    - -ec
+    - |
+      if [ ! -f sentinel.conf ]; then
+        printf '%s\n' 'port 26379' 'dir /tmp' 'sentinel resolve-hostnames yes' \
+          'sentinel monitor lab primary 6379 2' \
+          'sentinel down-after-milliseconds lab 3000' > sentinel.conf
+      fi
+      exec redis-server /tmp/sentinel.conf --sentinel
+  healthcheck:
+    test: ["CMD", "redis-cli", "-p", "26379", "PING"]
+    interval: 1s
+    timeout: 2s
+    retries: 20
+
+services:
+  primary:
+    <<: *node
+    command: ["redis-server", "--save", ""]
+  replica:
+    <<: *node
+    depends_on:
+      primary: {condition: service_healthy}
+    command: ["redis-server", "--replicaof", "primary", "6379", "--save", ""]
+  observer: *sentinel
+  peer1: *sentinel
+  peer2: *sentinel
+
+networks:
+  default:
+    internal: true

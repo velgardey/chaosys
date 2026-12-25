@@ -11,7 +11,18 @@ pub struct Policy {
     pub require_all_gets: bool,
     pub required_faults: Vec<String>,
     pub required_paths: Vec<String>,
+    /// Each pair requires evidence from the same primary GET experiment.
+    /// Omit the empty list to preserve existing plan hashes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub required_get_checks: Vec<GetCheck>,
     pub evidence: Vec<Evidence>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GetCheck {
+    pub path: String,
+    pub fault: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -37,6 +48,17 @@ impl Policy {
                 || path.chars().any(char::is_control)
         }) {
             return Err("Required paths must be local paths".into());
+        }
+        let mut pairs = std::collections::HashSet::new();
+        for check in &self.required_get_checks {
+            if !crate::plan::valid_local_path(&check.path)
+                || crate::faults::find(&check.fault).is_none()
+                || !pairs.insert((&check.path, &check.fault))
+            {
+                return Err(
+                    "Required GET checks need unique pairs of local paths and known faults".into(),
+                );
+            }
         }
         let mut names = std::collections::HashSet::new();
         if self.evidence.len() > 16
@@ -79,6 +101,7 @@ impl Gate {
             gate.gaps.push("No experiments were planned".into());
         }
         let mut covered = std::collections::HashSet::new();
+        let mut get_checks = std::collections::HashSet::new();
         let mut faults = std::collections::HashSet::new();
         for e in &plan.experiments {
             let Some(r) = rows.iter().find(|r| r.id == e.id && r.fault == e.fault) else {
@@ -124,7 +147,9 @@ impl Gate {
                     continue;
                 }
                 if e.write.is_none() {
-                    covered.insert(plan.path_for(e));
+                    let path = plan.path_for(e);
+                    covered.insert(path);
+                    get_checks.insert((path, e.fault.as_str()));
                 }
                 faults.insert(e.fault.as_str());
             } else if r.verdict == Verdict::Pass {
@@ -140,6 +165,14 @@ impl Gate {
         for path in &policy.required_paths {
             if !covered.contains(path.as_str()) {
                 gate.gaps.push(format!("Missing route coverage: {path}"));
+            }
+        }
+        for check in &policy.required_get_checks {
+            if !get_checks.contains(&(check.path.as_str(), check.fault.as_str())) {
+                gate.gaps.push(format!(
+                    "Missing GET coverage: {} under {}",
+                    check.path, check.fault
+                ));
             }
         }
         gate.uncovered_routes = routes
@@ -179,7 +212,7 @@ mod tests {
                 require_all_gets: true,
                 required_faults: vec!["http-503".into()],
                 required_paths: vec!["/orders".into()],
-                evidence: vec![],
+                ..Policy::default()
             },
             version: 1,
             target: "http://127.0.0.1:47113/health".into(),
@@ -220,6 +253,65 @@ mod tests {
     }
 
     #[test]
+    fn required_get_checks_cannot_combine_unrelated_observations() {
+        let (mut plan, orders) = exercise();
+        let (_, mut health) = exercise();
+        health.id = "health-delay".into();
+        health.fault = "delay".into();
+        let mut other = plan.experiments[0].clone();
+        other.id = health.id.clone();
+        other.fault = health.fault.clone();
+        other.path = None; // Inherit /health from the target.
+        plan.experiments.push(other);
+        let rows = [orders, health];
+        let routes = ["/orders".into(), "/health".into()];
+        plan.readiness.required_faults.push("delay".into());
+        assert_eq!(Gate::assess(&plan, &rows, &routes).verdict(), Verdict::Pass);
+
+        plan.readiness.required_get_checks.push(GetCheck {
+            path: "/orders".into(),
+            fault: "delay".into(),
+        });
+        let gate = Gate::assess(&plan, &rows, &routes);
+        assert_eq!(gate.verdict(), Verdict::Inconclusive);
+        assert_eq!(gate.gaps, ["Missing GET coverage: /orders under delay"]);
+
+        plan.readiness.required_get_checks[0].path = "/health".into();
+        assert_eq!(Gate::assess(&plan, &rows, &routes).verdict(), Verdict::Pass);
+    }
+
+    #[test]
+    fn required_get_checks_are_strict_and_opt_in() {
+        let original = serde_json::json!({
+            "require_all_gets": false, "required_faults": [], "required_paths": [], "evidence": []
+        });
+        let legacy: Policy = serde_json::from_value(original.clone()).unwrap();
+        assert_eq!(serde_json::to_value(legacy).unwrap(), original);
+
+        let mut policy: Policy =
+            serde_yaml::from_str("required_get_checks: [{path: /orders, fault: http-503}]")
+                .unwrap();
+        assert!(policy.validate().is_ok());
+        policy
+            .required_get_checks
+            .push(policy.required_get_checks[0].clone());
+        assert!(policy.validate().is_err());
+        policy.required_get_checks.pop();
+        for (path, fault) in [
+            ("//host", "delay"),
+            ("/orders?debug", "delay"),
+            ("/../admin", "http-503"),
+            ("/orders", "unsupported"),
+        ] {
+            policy.required_get_checks[0] = GetCheck {
+                path: path.into(),
+                fault: fault.into(),
+            };
+            assert!(policy.validate().is_err());
+        }
+    }
+
+    #[test]
     fn writes_need_follow_up_evidence_but_do_not_cover_get_routes() {
         let (mut plan, mut row) = exercise();
         plan.experiments[0].write = Some(serde_yaml::from_str(
@@ -244,6 +336,16 @@ mod tests {
         let gate = Gate::assess(&plan, std::slice::from_ref(&row), &routes);
         assert_eq!(gate.uncovered_routes, routes);
         assert_eq!(gate.gaps.len(), 2);
+        plan.readiness.required_get_checks.push(GetCheck {
+            path: "/orders".into(),
+            fault: "http-503".into(),
+        });
+        let gate = Gate::assess(&plan, std::slice::from_ref(&row), &routes);
+        assert!(
+            gate.gaps
+                .iter()
+                .any(|gap| gap == "Missing GET coverage: /orders under http-503")
+        );
         row.during[0].steps[0].assertion = Some(false);
         row.evaluate(&plan.experiments[0]);
         assert_eq!(row.verdict, Verdict::Fail);

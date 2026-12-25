@@ -55,3 +55,38 @@ pub fn verify(json_output: bool) -> ExitCode {
     }
     ExitCode::from(u8::from(!passed))
 }
+
+/// Evaluate a measurement from an external collector without cluster credentials.
+pub fn cluster(lab: &str, json_output: bool) -> Result<u8, String> {
+    let mut bytes = Vec::new();
+    io::stdin()
+        .take(8193)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read cluster measurements")?;
+    if bytes.len() > 8192 {
+        return Err("Cluster evidence exceeds 8 KiB".into());
+    }
+    let result = chaosys_core::cluster::evaluate(lab, &bytes)?;
+    if json_output {
+        println!(
+            "{}",
+            json!({"lab":lab,"verdict":result.verdict,"phases":result.phases,
+            "observations":result.observations,"failures":result.failures})
+        );
+    } else {
+        println!(
+            "{}  {lab} lab  ·  {}",
+            result.verdict,
+            result.phases.join(" → ")
+        );
+        if let Some(values) = result.observations.as_object() {
+            for (metric, value) in values {
+                println!("  {metric:16} {value}");
+            }
+        }
+        for failure in &result.failures {
+            println!("  ! {failure}");
+        }
+    }
+    Ok(u8::from(!result.failures.is_empty()))
+}

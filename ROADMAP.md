@@ -2,6 +2,7 @@
 
 ## Available today
 
+- Four-phase Redis Sentinel and Kubernetes service [lab protocols](docs/clusters.md), offline Rust verification and optional GET route–fault coverage pairs.
 - Local HTTP dependency experiments with reviewed YAML, a Tonic agent and bounded leases.
 - Terminal and JSON evidence, a synthetic payment retry exercise and a catalog fallback demo.
 - Disposable PostgreSQL row contention and Redis stale price adapters with a four-service checkout comparison.

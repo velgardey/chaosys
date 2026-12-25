@@ -99,6 +99,7 @@ async fn main() -> ExitCode {
         ["demo", "postgres"] => lab::transactions::demo(json).await,
         ["verify", "invariants", path] => invariants::verify(path, json),
         ["verify", "incidents"] => return incidents::verify(json),
+        ["verify", lab @ ("quorum" | "pods")] => incidents::cluster(lab, json),
         ["demo", "payments"] => return payments::demo(json).await,
         ["compose", "init", rest @ ..] | ["init", "--compose", rest @ ..] => {
             onboarding::init(rest, json).await

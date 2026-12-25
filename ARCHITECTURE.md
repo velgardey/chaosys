@@ -131,3 +131,7 @@ A single-mode verdict describes business outcomes. The paired verdict tests whet
 ## Guided planning boundary
 
 The [advisor](crates/cli/src/advisor.rs) maps local candidates to bounded categories, validates the proposed indexes and passes defaults to the wizard. The [model client](crates/cli/src/suggest.rs) handles only bounded Chat Completions requests. User-level [configuration](crates/cli/src/ai_config.rs) separates the endpoint from plan files and resolves credentials only for live requests. Deterministic plan validation, local scope checks, confirmation and the existing execution engine remain authoritative.
+
+## Cluster evidence
+
+The [cluster controls](docs/clusters.md) separate collection from verification. Disposable lab scripts own Docker or Kubernetes operations, stabilization and teardown. The Rust CLI accepts bounded evidence on stdin and the core evaluates fixed four-phase protocols. No kubeconfig or Docker socket is required for replay. A lab result is distinct from the readiness of an application connected through Compose.

@@ -134,22 +134,53 @@ impl Project {
         Ok(project)
     }
 
+    async fn down(&self) -> Result<(), String> {
+        check(
+            None,
+            self.compose()
+                .args(["down", "--volumes", "--remove-orphans", "--timeout", "3"]),
+            "Docker Compose could not clean up the isolated lab.",
+        )
+        .await
+    }
+
+    async fn verify_removed(&self) -> Result<(), String> {
+        let filter = format!("label=com.docker.compose.project={}", self.name);
+        for resource in ["container", "network", "volume"] {
+            let mut list = self.docker();
+            list.args([resource, "ls", "--quiet", "--filter", &filter]);
+            if resource == "container" {
+                list.arg("--all");
+            }
+            list.stdout(Stdio::piped()).stdin(Stdio::piped());
+            let (ok, ids) = invoke(&mut list, None, Some(b""), COMMAND_TIMEOUT).await?;
+            if !ok || !ids.is_empty() {
+                return Err(format!(
+                    "Could not confirm removal of project {resource} resources."
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn finish<T>(
         self,
         result: Result<T, String>,
         json: bool,
     ) -> Result<T, String> {
-        let project = self;
         let _cleanup = (!json).then(|| Spinner::start("Removing isolated Compose lab"));
-        let cleanup = check(
-            None,
-            project
-                .compose()
-                .args(["down", "--volumes", "--remove-orphans", "--timeout", "3"]),
-            "Docker Compose could not clean up the isolated lab.",
-        )
-        .await;
-        let cleanup = cleanup.map_err(|e| format!("{e} Inspect Docker project {}.", project.name));
+        let mut cleanup = self.down().await;
+        if result.is_err() || cleanup.is_err() {
+            // Cancelling the Docker client cannot cancel all daemon-side work.
+            // Sweep the same randomly named project again after a grace period.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            cleanup = self.down().await;
+        }
+        if cleanup.is_ok() {
+            cleanup = self.verify_removed().await;
+        }
+        let cleanup = cleanup.map_err(|e| format!("{e} Inspect Docker project {}.", self.name));
+        let result = result.map_err(|e| format!("{e} Project {}.", self.name));
         match (result, cleanup) {
             (Err(error), Err(cleanup_error)) => Err(format!("{error} {cleanup_error}")),
             (_, Err(error)) | (Err(error), _) => Err(error),
@@ -296,6 +327,43 @@ mod tests {
             cmd.get_envs()
                 .all(|(key, _)| !key.to_string_lossy().starts_with("DOCKER_"))
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn late_container_requires_a_second_sweep_and_cleanup_is_checked() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut project = Project::new(&serde_json::json!({}), true).unwrap();
+        let log = tempfile::tempdir().unwrap();
+        let docker = log.path().join("docker");
+        // Simulate a daemon that exposes an unstarted container after the first down.
+        std::fs::write(
+            &docker,
+            r#"#!/bin/sh
+echo "$*" >> "$0.log"
+case "$*" in
+    *" down "*) if test -e first; then touch second; else touch first; fi ;;
+    *" container ls "*) if ! test -e second; then echo late; fi ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        project.executable = docker.clone();
+        let name = project.name.clone();
+        assert!(project.verify_removed().await.is_err());
+        let error = project
+            .finish::<()>(Err("interrupted".into()), true)
+            .await
+            .unwrap_err();
+        assert_eq!(error, format!("interrupted Project {name}."));
+        let calls = std::fs::read_to_string(docker.with_extension("log")).unwrap();
+        assert_eq!(calls.matches(" down ").count(), 2);
+        for kind in ["container", "network", "volume"] {
+            assert!(calls.contains(&format!(
+                "{kind} ls --quiet --filter label=com.docker.compose.project={name}"
+            )));
+        }
     }
 
     #[tokio::test]

@@ -1,0 +1,56 @@
+name: Cluster controls
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/clusters.yml'
+      - 'crates/core/src/cluster.rs'
+      - 'crates/cli/src/incidents.rs'
+      - 'examples/pods/**'
+      - 'examples/quorum/**'
+      - 'scripts/check-pods.py'
+      - 'scripts/check-quorum.py'
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      KUBECONFIG: ${{ github.workspace }}/../chaosys-kind.yaml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo build --locked -p chaosys
+      - name: Exercise Redis Sentinel majority loss
+        run: |
+          docker pull redis:7.4-alpine
+          python3 scripts/check-quorum.py > quorum.json
+          target/debug/chaosys verify quorum --json < quorum.json
+      - name: Create disposable single-node Kubernetes cluster
+        run: |
+          GOBIN="$RUNNER_TEMP" go install sigs.k8s.io/kind@v0.30.0
+          "$RUNNER_TEMP/kind" create cluster --name chaosys-ci --wait 120s
+          for image in nginx:1.28-alpine python:3.13-alpine; do
+            docker pull "$image"
+            "$RUNNER_TEMP/kind" load docker-image "$image" --name chaosys-ci
+          done
+      - name: Exercise service endpoint loss under concurrent requests
+        run: |
+          python3 scripts/check-pods.py > pods.json
+          target/debug/chaosys verify pods --json < pods.json
+      - name: Remove the disposable cluster
+        if: always()
+        run: |
+          if test -x "$RUNNER_TEMP/kind"; then
+            "$RUNNER_TEMP/kind" delete cluster --name chaosys-ci
+            test -z "$(docker ps -aq --filter label=io.x-k8s.kind.cluster=chaosys-ci)"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cluster-measurements
+          path: |
+            quorum.json
+            pods.json

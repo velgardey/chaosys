@@ -236,6 +236,14 @@ pub fn help() {
                 "Check JSON facts from stdin against a YAML policy",
             ),
             ("verify incidents", "Evaluate lab measurements from stdin"),
+            (
+                "verify quorum",
+                "Check Redis Sentinel quorum measurements from stdin",
+            ),
+            (
+                "verify pods",
+                "Check Kubernetes service measurements from stdin",
+            ),
         ],
     );
     group(

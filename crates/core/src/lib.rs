@@ -1,5 +1,6 @@
 //! Plan validation, fault definitions and deterministic evidence verification.
 pub mod application;
+pub mod cluster;
 pub mod compose;
 pub mod contracts;
 pub mod discovery;
