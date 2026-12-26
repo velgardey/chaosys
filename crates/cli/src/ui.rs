@@ -216,6 +216,10 @@ pub fn help() {
                 "Preview application plans, missing dependencies and separate lab controls",
             ),
             (
+                "suite advise [--ai-preview | --ai] [--review]",
+                "Draft checks for uncovered dependencies from local OpenAPI examples",
+            ),
+            (
                 "suite add NAME APP VARIABLE --path /route [--assert POINTER JSON] [--fault ID]",
                 "Save an additional traced Compose GET plan",
             ),

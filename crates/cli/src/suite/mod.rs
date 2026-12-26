@@ -1,5 +1,6 @@
 //! One isolated project per reviewed application plan. Independent controls
 //! have separate evidence and never contribute to application coverage.
+mod advice;
 mod controls;
 mod inputs;
 mod output;
@@ -142,35 +143,14 @@ fn add(args: &[&str], json: bool) -> Result<u8, String> {
         );
     };
     let filename = format!("{name}.yaml");
-    if !inputs::valid_name(&filename) {
-        return Err(
-            "Use a simple plan name of up to 48 letters, digits, underscores or hyphens.".into(),
-        );
-    }
     let dir = Path::new(".");
-    if inputs::load(dir)?.len() >= inputs::MAX_PLANS {
-        return Err("Suite already contains eight plans.".into());
-    }
     let edge = graph::candidates(dir)?
         .into_iter()
         .find(|e| e.app == *app && e.variable == *variable)
         .ok_or("Unknown application or dependency. Run chaosys suite.")?;
     let plan = onboarding::suite_draft(dir, edge, options)?;
     compose::prepare(dir, &plan)?;
-    let yaml = plan::encode(&plan)?;
-    let folder = dir.join("chaosys.d");
-    if !folder.exists() {
-        fs::create_dir(&folder).map_err(|_| "Cannot create chaosys.d.")?;
-    }
-    if !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
-        return Err("Expected a real chaosys.d directory.".into());
-    }
-    let mut tmp =
-        tempfile::NamedTempFile::new_in(&folder).map_err(|_| "Cannot stage suite plan.")?;
-    tmp.write_all(yaml.as_bytes())
-        .map_err(|_| "Cannot write suite plan.")?;
-    tmp.persist_noclobber(folder.join(&filename))
-        .map_err(|_| "Cannot save plan. Existing plans are never replaced.")?;
+    save(dir, &filename, &plan)?;
     if json {
         println!(
             "{}",
@@ -183,9 +163,36 @@ fn add(args: &[&str], json: bool) -> Result<u8, String> {
     Ok(0)
 }
 
+fn save(dir: &Path, filename: &str, plan: &Plan) -> Result<(), String> {
+    if !inputs::valid_name(filename) {
+        return Err(
+            "Use a simple plan name of up to 48 letters, digits, underscores or hyphens.".into(),
+        );
+    }
+    if inputs::load(dir)?.len() >= inputs::MAX_PLANS {
+        return Err("Suite already contains eight plans.".into());
+    }
+    let yaml = plan::encode(plan)?;
+    let folder = dir.join("chaosys.d");
+    if !folder.exists() {
+        fs::create_dir(&folder).map_err(|_| "Cannot create chaosys.d.")?;
+    }
+    if !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("Expected a real chaosys.d directory.".into());
+    }
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(&folder).map_err(|_| "Cannot stage suite plan.")?;
+    tmp.write_all(yaml.as_bytes())
+        .map_err(|_| "Cannot write suite plan.")?;
+    tmp.persist_noclobber(folder.join(filename))
+        .map_err(|_| "Cannot save plan. Existing plans are never replaced.")?;
+    Ok(())
+}
+
 pub async fn dispatch(args: &[&str], json: bool) -> Result<u8, String> {
     let dir = Path::new(".");
     match args {
+        ["advise", rest @ ..] => advice::run(dir, rest, json).await,
         ["add", rest @ ..] => add(rest, json),
         [] => {
             Suite::discover(dir)?.preview(json);
@@ -203,7 +210,7 @@ pub async fn dispatch(args: &[&str], json: bool) -> Result<u8, String> {
                 .await
         }
         _ => Err(
-            "Use chaosys suite [add NAME APP VARIABLE … | run [--include-controls] | controls]."
+            "Use chaosys suite [advise | add NAME APP VARIABLE … | run [--include-controls] | controls]."
                 .into(),
         ),
     }

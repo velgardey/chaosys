@@ -2,6 +2,29 @@
 
 A GET may exercise only one of several services. Use a suite to collect evidence from separate fault runs and see which eligible HTTP dependencies still have no plan.
 
+## Draft missing checks
+
+From a trusted Compose directory with a supported OpenAPI 3 document, run `chaosys suite advise` for an offline proposal. Add `--review` to save selected plans. For optional [Foundry assistance](foundry.md), use
+
+```sh
+chaosys suite advise --ai-preview
+chaosys suite advise --ai --review
+chaosys suite
+chaosys suite run
+```
+
+The first command shows the request offline. The second asks permission before sending one batch. Enter **p** to see the payload or **n** to continue locally. Check each proposed binding, GET, value and fault order. Enter a simple name to create `chaosys.d/NAME.yaml`, or press Enter to skip. Saved plans are independent, so skipping or cancelling later prompts preserves earlier saves. The last command starts the experiments.
+
+The planner considers the first uncovered dependencies that fit within the eight-plan limit. It pairs them with up to 64 inline response examples across the first 64 eligible static GET routes. It recognizes selected top-level numeric and boolean fields such as `price_cents`, `units` and `in_stock`. A single GET may support different checks on different dependencies. Matching categories are hints. Verify the route is read-only, exercises that dependency, forwards the trace header and returns the expected synthetic value. A flag such as `ok` can miss incorrect data.
+
+The model can order dependencies, choose a numbered check and prioritize up to four faults per plan. All 12 faults remain. Invalid or incomplete responses fall back to local matching. No usable example means no model request and no invented value. Use `suite add` for manual assertions, seeds or deadlines.
+
+In automation, `suite advise --json` returns local drafts without saving. **Adding `--ai` to JSON mode authorizes an immediate live request** when candidates and configuration are available. Check `source`, `note` and `without_suggestion`. Advice never counts as test evidence.
+
+### Quick example
+
+In a fresh copy of the bundled storefront, run `chaosys suite advise --review` and enter `stock`. The example specifies one unit for the default, unseeded SKU. Run `chaosys suite run` and inspect the stock results. The storefront returns HTTP 200 with an empty object when stock is unavailable. The generated quantity assertion detects this. The separate walkthrough below uses seed 17 and therefore expects eight units instead. Start with a fresh copy for that exercise.
+
 ## Try the storefront
 
 Use a fresh copy of [examples/storefront](../examples/storefront) with the matching worker and three example images loaded. The [desktop bundle](install-desktop.md) includes these images. From a source checkout you can also build the images by running `sh scripts/build-cli.sh` and `python3 scripts/check-storefront.py` with a local Linux Docker engine and the debug CLI built.

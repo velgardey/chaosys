@@ -16,6 +16,8 @@ With a supported Compose project and a usable OpenAPI example, review a proposed
 
 ## Test multiple dependencies
 
+With a supported Compose project and OpenAPI examples, use `chaosys suite advise --review` to draft missing checks locally. For optional [model assistance](docs/suites.md#draft-missing-checks), preview with `chaosys suite advise --ai-preview` and then use `chaosys suite advise --ai --review`. One approved request can prioritize several dependencies. Review and save the drafts you want before running anything.
+
 Run `chaosys suite` for an offline review of your plans and missing HTTP dependencies. Add a plan for each connection you want to exercise, then use `chaosys suite run` to check them in separate disposable projects. A missing eligible connection prevents PASS. Try the [storefront walkthrough](docs/suites.md) to see how a pricing check can pass while a stock outage still breaks the application. Independent PostgreSQL and Redis controls are opt-in.
 
 ## Start with the interactive menu

@@ -57,3 +57,7 @@ For an existing plan, use `chaosys suggest --preview` and optionally `chaosys su
 ## Troubleshooting
 
 A 401 or 403 can indicate a mismatched key, disabled key authentication or network policy. A 404 can indicate a deployment or endpoint mismatch. For a 400, omit the reasoning effort and confirm Chat Completions and token-limit support. Responses-only deployments and Entra-only authentication are outside this client. For invalid JSON, a timeout or an unsupported proposal, continue offline. The test suite exercises a mock transport and offline previews. Compatibility with your particular Luna deployment requires a live request.
+
+## Prioritize a suite
+
+Use [suite advice](suites.md#draft-missing-checks) for projects with several dependencies. It uses the same configuration and can select different assertions from one GET. Use `chaosys suite advise --ai --review` to review and save suggestions in one session. The preview is offline. Only use `--ai --json` when you intend to authorize a request without an interactive prompt.

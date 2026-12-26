@@ -28,7 +28,7 @@ def package(name):
             shutil.copy2(source, stage)
         example = stage / "example"
         example.mkdir()
-        for filename in ("compose.yaml", "chaosys.yaml"):
+        for filename in ("compose.yaml", "chaosys.yaml", "openapi.yaml"):
             shutil.copy2(Path("examples/storefront") / filename, example)
         checksum(stage / "worker.tar")
         archive = Path(shutil.make_archive(
@@ -36,9 +36,9 @@ def package(name):
         ))
         check = Path(temp) / "check"
         shutil.unpack_archive(archive, check)
-        for flag in ("--version", "help", "plan"):
+        for args in [("--version",), ("help",), ("plan",), ("suite", "advise")]:
             subprocess.run(
-                [check / name / binary, flag],
+                [check / name / binary, *args],
                 cwd=check / name / "example",
                 check=True,
                 timeout=30,

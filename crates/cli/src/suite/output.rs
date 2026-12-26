@@ -73,6 +73,12 @@ impl Suite {
                 );
             }
         }
+        if !self.uncovered.is_empty() {
+            ui::menu_item(
+                "Draft checks",
+                "chaosys suite advise --review · local OpenAPI examples",
+            );
+        }
         for edge in &self.uncovered {
             ui::menu_item(
                 "Missing plan",
@@ -246,6 +252,12 @@ impl Summary {
                     "Application",
                     &format!("{verdict:?} · eligible HTTP dependencies only"),
                 );
+                if !self.uncovered.is_empty() {
+                    ui::menu_item(
+                        "Draft checks",
+                        "chaosys suite advise --review · local OpenAPI examples",
+                    );
+                }
                 for edge in &self.uncovered {
                     ui::menu_item(
                         "Untested dependency",

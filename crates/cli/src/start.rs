@@ -53,7 +53,7 @@ fn privacy() -> Result<Option<Privacy>, String> {
     }
 }
 
-fn consent(destination: &str, body: &Value) -> Result<bool, String> {
+pub(crate) fn consent(destination: &str, body: &Value) -> Result<bool, String> {
     ui::menu_item("Destination", destination);
     ui::menu_item("Model", body["model"].as_str().unwrap_or_default());
     loop {
@@ -153,7 +153,7 @@ pub async fn run(json: bool) -> Result<u8, String> {
         if compose::candidates(dir).is_ok_and(|edges| edges.len() > 1) {
             ui::menu_item(
                 "Multiple dependencies",
-                "Run chaosys suite to see which dependencies still need plans.",
+                "Try chaosys suite advise --review to draft missing dependency checks.",
             );
         }
         return crate::workflow::dispatch(&["plan"], false).await;

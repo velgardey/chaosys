@@ -15,8 +15,13 @@ impl Contract {
     /// Prefer amounts to generic success flags. Never copy arbitrary names,
     /// identifiers, strings or nested data into the plan.
     pub fn suggest(&self, route: &str) -> Option<(String, Value)> {
+        self.examples(route).into_iter().next()
+    }
+
+    pub fn examples(&self, route: &str) -> Vec<(String, Value)> {
+        let mut fields = Vec::new();
         if !route.starts_with('/') || route.contains(['{', '}']) {
-            return None;
+            return fields;
         }
         let path = &self.0["paths"][route];
         let get = &path["get"];
@@ -27,7 +32,7 @@ impl Contract {
             .iter()
             .any(|item| item.get("$ref").is_some() || item.get("<<").is_some())
         {
-            return None;
+            return fields;
         }
         let example = media.get("example").or_else(|| schema.get("example"));
         for key in [
@@ -37,6 +42,7 @@ impl Contract {
             "priceCents",
             "amountCents",
             "totalCents",
+            "units",
             "in_stock",
             "inStock",
             "available",
@@ -56,14 +62,14 @@ impl Contract {
                 Some(body) => &body[key],
                 None => &property["example"],
             };
-            let amount = key.ends_with("cents") || key.ends_with("Cents");
+            let amount = key == "units" || key.ends_with("cents") || key.ends_with("Cents");
             if (amount && value.as_u64().is_some_and(|n| n <= u32::MAX as u64))
                 || (!amount && value.is_boolean())
             {
-                return Some((format!("/{key}"), value.clone()));
+                fields.push((format!("/{key}"), value.clone()));
             }
         }
-        None
+        fields
     }
 }
 

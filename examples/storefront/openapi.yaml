@@ -1,0 +1,19 @@
+openapi: 3.0.3
+info: {title: Synthetic storefront, version: '1'}
+paths:
+  /product:
+    get:
+      responses:
+        '200':
+          description: Price in cents
+          content:
+            application/json:
+              example: {price_cents: 10000}
+  /stock:
+    get:
+      responses:
+        '200':
+          description: Synthetic quantity with no seed override
+          content:
+            application/json:
+              example: {units: 1}

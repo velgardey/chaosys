@@ -94,6 +94,21 @@ with tempfile.TemporaryDirectory() as tmp:
         verify_edge(by_path["/stock"], "/stock", fault, verdict)
         assert by_path["/stock"]["binding"]["variable"] == "STOCK_URL"
         plan.unlink()
+    # Re-run the actual local recommendation without supplying a field, seed or fault.
+    shutil.copyfile(FIXTURE / "openapi.yaml", lab / "openapi.yaml")
+    proposal, = suite("advise")["suggestions"]
+    assert proposal["variable"] == "STOCK_URL" and proposal["path"] == "/stock"
+    subprocess.run([CLI, "suite", "advise", "--review"], cwd=lab, check=True,
+                   text=True, input="stock\n", timeout=30)
+    apps = verify_run("FAIL", 1)
+    stock, = (a for a in apps if a["name"] == "chaosys.d/stock.yaml")
+    rows = stock["report"]["results"]
+    assert len(rows) == 12
+    for row in rows:
+        assert row["cleared"] and row["correlated"] and row["hits"] == 1
+        assert row["baseline"][0]["assertion"] and row["recovery"][0]["assertion"]
+        assert row["during"][0]["status"] == 200
+        assert row["verdict"] == ("PASS" if row["fault"] == "delay" else "FAIL")
     assert (lab / "chaosys.yaml").read_text() == original
     print("Verified uncovered stock, a stock outage behind HTTP 200, and a tolerated delay.")
 
