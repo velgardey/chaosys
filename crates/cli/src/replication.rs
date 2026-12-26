@@ -224,7 +224,8 @@ struct Outage {
     recovered: Prices,
 }
 
-pub(crate) async fn outage(json: bool) -> Result<u8, String> {
+/// Measure a disposable primary restart. No application connection is used.
+pub(crate) async fn collect_outage(json: bool) -> Result<Value, String> {
     if !json {
         ui::banner("Redis primary outage");
     }
@@ -248,12 +249,16 @@ pub(crate) async fn outage(json: bool) -> Result<u8, String> {
     };
     let result = pair.outage().await;
     let report = pair.project.finish(result, json).await?;
+    Ok(json!({
+        "scope":"outage", "verdict":"PASS", "cleaned":true,
+        "link":"disconnected", "replica_write":"READONLY", "prices":report
+    }))
+}
+
+pub(crate) async fn outage(json: bool) -> Result<u8, String> {
+    let report = collect_outage(json).await?;
     if json {
-        println!(
-            "{}",
-            json!({"scope":"outage","verdict":"PASS","cleaned":true,
-        "link":"disconnected","replica_write":"READONLY","prices":report})
-        );
+        println!("{report}");
     } else {
         ui::step("Baseline", "Both nodes returned a price of 100 cents");
         ui::step(

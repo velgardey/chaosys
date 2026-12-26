@@ -11,3 +11,4 @@
 !.env.example
 /dist/
 __pycache__/
+**/.chaosys/suites/

@@ -17,7 +17,7 @@ use std::{
 const MAX_BYTES: u64 = 256 * 1024;
 const OPENAPI_FILES: &[&str] = &["openapi.yaml", "openapi.yml", "openapi.json"];
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Inventory {
     pub services: Vec<Service>,
     pub connections: Vec<Connection>,
@@ -28,7 +28,7 @@ pub struct Inventory {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Connection {
     pub source: String,
     pub target: String,
@@ -36,7 +36,7 @@ pub struct Connection {
     pub protocol: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Service {
     pub name: String,
     pub kind: String,

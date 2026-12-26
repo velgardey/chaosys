@@ -19,6 +19,8 @@
 
 - Interactive Azure Foundry configuration, reviewed dependency and GET suggestions, PostgreSQL rollback checks and a Redis primary restart lab.
 
+- [Dependency suites](docs/suites.md) with sequential isolated GET plans, explicit missing dependency coverage, separate PostgreSQL and Redis fixture results and a combined JSON archive.
+
 ## Next engineering milestones
 
 1. Validate more application-owned business workflows beyond the proxy benchmarks. Strengthen request correlation across retries, background traffic and mixed cache hits with causal evidence.

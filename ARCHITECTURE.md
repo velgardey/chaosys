@@ -135,3 +135,7 @@ The [advisor](crates/cli/src/advisor.rs) maps local candidates to bounded catego
 ## Cluster evidence
 
 The [cluster controls](docs/clusters.md) separate collection from verification. Disposable lab scripts own Docker or Kubernetes operations, stabilization and teardown. The Rust CLI accepts bounded evidence on stdin and the core evaluates fixed four-phase protocols. No kubeconfig or Docker socket is required for replay. A lab result is distinct from the readiness of an application connected through Compose.
+
+## Dependency suites
+
+`cli/src/suite` loads bounded plan files, resolves every Compose binding before execution and queues separate isolated projects. Both single-plan and suite execution use the same Compose preparation, worker observation checks and readiness assessment. A suite publishes the combined evidence only. A child result cannot become the latest standalone report. The separate control registry maps recognized Compose hints to fixed lab collectors. It cannot pass user hosts, credentials or SQL to a control. See [suite scope and verdicts](docs/suites.md).

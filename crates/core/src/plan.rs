@@ -170,8 +170,7 @@ fn valid_pointer(pointer: &str) -> bool {
         })
 }
 
-fn read_yaml(path: &Path) -> io::Result<Vec<u8>> {
-    let file = File::open(path)?;
+fn read_yaml(file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(MAX_YAML_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_YAML_BYTES {
@@ -192,8 +191,16 @@ fn valid_id(id: &str) -> bool {
 }
 
 pub fn load(path: &Path) -> Result<Plan, String> {
+    let file =
+        File::open(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    load_from(file, path)
+}
+
+/// Apply the same size, schema and experiment checks to a file a caller has
+/// opened with stricter path controls. The path is only used for diagnostics.
+pub fn load_from(file: File, path: &Path) -> Result<Plan, String> {
     let bytes =
-        read_yaml(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        read_yaml(file).map_err(|error| format!("could not read {}: {error}", path.display()))?;
     let plan: Plan = serde_yaml::from_slice(&bytes).map_err(|error| {
         let location = error.location().map_or_else(String::new, |location| {
             format!(" at line {}, column {}", location.line(), location.column())
@@ -375,11 +382,13 @@ fn discover_compose(dir: &Path) -> (Vec<String>, Option<u16>) {
         "docker-compose.yml",
     ]
     .iter()
-    .find_map(|name| match read_yaml(&dir.join(name)) {
-        Ok(bytes) => Some(serde_yaml::from_slice::<serde_yaml::Value>(&bytes).ok()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(_) => Some(None),
-    })
+    .find_map(
+        |name| match File::open(dir.join(name)).and_then(read_yaml) {
+            Ok(bytes) => Some(serde_yaml::from_slice::<serde_yaml::Value>(&bytes).ok()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => Some(None),
+        },
+    )
     .flatten();
     let Some(services) = project
         .as_ref()

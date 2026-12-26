@@ -1,7 +1,7 @@
 //! Fixed failure cases for inventory writes in disposable PostgreSQL sessions.
 use super::{Lab, document, isolated, ui};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 const STOCK: &str = "SELECT stock FROM inventory WHERE sku = 'book'";
@@ -93,8 +93,8 @@ async fn stock(lab: &mut Lab) -> Result<i32, String> {
         .map_err(|_| "Invalid inventory stock".into())
 }
 
-pub(crate) async fn demo(json: bool) -> Result<u8, String> {
-    let results = isolated(document(), json, async |lab| {
+async fn exercise(json: bool) -> Result<Vec<Observation>, String> {
+    isolated(document(), json, async |lab| {
         let mut rows = Vec::new();
         for fault in ["backend-disconnect", "statement-timeout", "read-only-write"] {
             let before = stock(lab).await?;
@@ -139,17 +139,23 @@ pub(crate) async fn demo(json: bool) -> Result<u8, String> {
         }
         Ok(rows)
     })
-    .await?;
+    .await
+}
+
+/// Return only verified observations from a cleaned-up, disposable fixture.
+pub(crate) async fn collect(json: bool) -> Result<Value, String> {
+    let results = exercise(json).await?;
+    Ok(json!({
+        "verdict": "PASS", "scope": "postgres-transactions", "cleaned": true,
+        "phases": ["baseline", "after-failure", "after-commit"], "results": results
+    }))
+}
+
+pub(crate) async fn demo(json: bool) -> Result<u8, String> {
     if json {
-        println!(
-            "{}",
-            json!({
-                "verdict": "PASS", "scope": "postgres-transactions", "cleaned": true,
-                "phases": ["baseline", "after-failure", "after-commit"], "results": results
-            })
-        );
+        println!("{}", collect(json).await?);
     } else {
-        for row in results {
+        for row in exercise(json).await? {
             let [before, preserved, committed] = row.stock;
             ui::outcome(
                 true,

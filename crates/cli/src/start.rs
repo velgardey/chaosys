@@ -131,6 +131,17 @@ pub async fn run(json: bool) -> Result<u8, String> {
     };
     let dir = Path::new(".");
     if dir
+        .join("chaosys.d")
+        .try_exists()
+        .map_err(|_| "Cannot inspect existing suite.")?
+    {
+        ui::step(
+            "Existing suite",
+            "Reviewing locally. No model request sent.",
+        );
+        return crate::suite::dispatch(&[], false).await;
+    }
+    if dir
         .join("chaosys.yaml")
         .try_exists()
         .map_err(|_| "Cannot check for chaosys.yaml")?
@@ -139,6 +150,12 @@ pub async fn run(json: bool) -> Result<u8, String> {
             "Existing plan",
             "Preserved chaosys.yaml. No model request sent.",
         );
+        if compose::candidates(dir).is_ok_and(|edges| edges.len() > 1) {
+            ui::menu_item(
+                "Multiple dependencies",
+                "Run chaosys suite to see which dependencies still need plans.",
+            );
+        }
         return crate::workflow::dispatch(&["plan"], false).await;
     }
     let inventory = if scope.source {
@@ -178,6 +195,22 @@ pub async fn run(json: bool) -> Result<u8, String> {
         ui::menu_item("Isolation blocker", &reason);
         Vec::new()
     });
+    if edges.len() > 1 {
+        ui::menu_item(
+            "Scope",
+            "This draft targets one dependency. Use chaosys suite after saving to cover the remaining dependencies.",
+        );
+    }
+    if graph
+        .services
+        .iter()
+        .any(|s| matches!(s.kind.as_str(), "postgres" | "redis"))
+    {
+        ui::menu_item(
+            "Database controls",
+            "Preview separate disposable fixtures with chaosys suite.",
+        );
+    }
     let mut paths = Advisor::paths(&graph);
     if paths.is_empty() && scope.source {
         paths = inventory.source_routes();

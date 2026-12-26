@@ -14,6 +14,10 @@ In a trusted project directory, run **`chaosys`** in an interactive terminal or 
 
 With a supported Compose project and a usable OpenAPI example, review a proposed dependency, GET, expected value and fault order together. Choose **s** to save or **r** to save and run in an isolated lab. The optional [Luna integration](docs/foundry.md) uses at most one approved request. The offline path needs no model configuration.
 
+## Test multiple dependencies
+
+Run `chaosys suite` for an offline review of your plans and missing HTTP dependencies. Add a plan for each connection you want to exercise, then use `chaosys suite run` to check them in separate disposable projects. A missing eligible connection prevents PASS. Try the [storefront walkthrough](docs/suites.md) to see how a pricing check can pass while a stock outage still breaks the application. Independent PostgreSQL and Redis controls are opt-in.
+
 ## Start with the interactive menu
 
 Run `chaosys home` to inspect a project, search faults, configure AI or start a guided setup. Try `chaosys faults timeout` to filter the catalog. If a Compose file is missing or incompatible, setup can guide you through a separate two-image test fixture.

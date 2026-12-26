@@ -27,6 +27,7 @@ mod run_report;
 mod session;
 mod start;
 mod suggest;
+mod suite;
 mod ui;
 mod wizard;
 mod workflow;
@@ -75,6 +76,7 @@ async fn main() -> ExitCode {
         }
         ["bootstrap"] => bootstrap::bootstrap(json).await,
         ["home"] => home::run(json).await,
+        ["suite", args @ ..] => suite::dispatch(args, json).await,
         ["faults", query] => home::faults(query, json),
         ["config", args @ ..] => ai_config::dispatch(args, json),
         ["setup", "--ai-preview"] => wizard::assisted(true, json).await,

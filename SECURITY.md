@@ -70,3 +70,7 @@ Offline invariant reports include rule names, field names and observed values. U
 ## Cluster labs
 
 Use the Redis Sentinel exercise only with its disposable Compose project and synthetic data. The script prints its unique project name to stderr. After a hard interruption verify that exact project before running `docker compose -p PROJECT -f examples/quorum/compose.yaml down -v`. No ports are published. The pod exercise is scoped to a fresh GitHub-hosted VM, a disposable kind cluster and a unique namespace. Creating kind requires a trusted Docker daemon. Never substitute a shared kubeconfig or a production cluster. Download measurements only from trusted runs.
+
+## Dependency suites
+
+Review all of `chaosys.yaml`, `chaosys.d/` and the Compose project before authorizing a suite run. Keep this directory stable and private. GET handlers may have side effects. Suite plans cannot enable writes. The preview and add commands are offline. Use only synthetic assertions on the command line because shell history and process listings can retain values. Keep suite JSON private because it contains project metadata, routes, outcomes and imported evidence summaries. Database controls target separate disposable services only.

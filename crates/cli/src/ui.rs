@@ -208,6 +208,27 @@ pub fn help() {
             ),
         ],
     );
+    group(
+        "Dependency suites",
+        &[
+            (
+                "suite",
+                "Preview application plans, missing dependencies and separate lab controls",
+            ),
+            (
+                "suite add NAME APP VARIABLE --path /route [--assert POINTER JSON] [--fault ID]",
+                "Save an additional traced Compose GET plan",
+            ),
+            (
+                "suite run [--include-controls]",
+                "Check reviewed dependencies in separate isolated projects",
+            ),
+            (
+                "suite controls",
+                "Run detected PostgreSQL and Redis controls on disposable fixtures only",
+            ),
+        ],
+    );
     demos();
     group(
         "Tools",

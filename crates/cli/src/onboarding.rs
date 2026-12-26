@@ -157,11 +157,19 @@ fn guided(routes: &[ComposeBinding], default_path: &str) -> Result<(usize, Optio
     ))
 }
 
-fn flags(mut args: &[&str]) -> Result<Options, String> {
+fn flags(mut args: &[&str], suite: bool) -> Result<Options, String> {
     const USAGE: &str = "Use compose init [APP VARIABLE] [--path /route] [--assert POINTER JSON] [--trace] [--seed N] [--extended] [--max-ms N] [--ai-preview | --ai] or compose init --guided.";
     let mut options = Options::default();
     while !args.is_empty() {
         args = match args {
+            ["--fault", id, rest @ ..] if suite && options.fault.is_none() => {
+                options.fault = Some(
+                    chaosys_core::faults::find(id)
+                        .ok_or("Unknown HTTP fault. See chaosys faults.")?
+                        .id,
+                );
+                rest
+            }
             ["--path", path, rest @ ..] if options.path.is_none() => {
                 options.path = Some(path.to_string());
                 rest
@@ -285,9 +293,9 @@ pub async fn init(args: &[&str], json: bool) -> Result<u8, String> {
                 .into_iter()
                 .find(|b| b.app == *app && b.variable == *key)
                 .ok_or("Unknown dependency. See chaosys discover.")?;
-            (Some(binding), flags(rest)?)
+            (Some(binding), flags(rest, false)?)
         }
-        _ => (None, flags(args)?),
+        _ => (None, flags(args, false)?),
     };
     let mut plan = draft(dir, selection, default_path, &options)?;
     if let Some(mode) = options.ai {
@@ -329,4 +337,32 @@ pub async fn init(args: &[&str], json: bool) -> Result<u8, String> {
         }
     }
     Ok(0)
+}
+
+/// Secondary plans always require a traced business check. Planning here is
+/// offline, even if a model is configured for the interactive wizard.
+pub(crate) fn suite_draft(
+    dir: &Path,
+    edge: ComposeBinding,
+    args: &[&str],
+) -> Result<plan::Plan, String> {
+    let mut options = flags(args, true)?;
+    if options.fault.is_some() && options.extended {
+        return Err("Choose either one --fault or the full --extended suite.".into());
+    }
+    if options.ai.is_some() {
+        return Err("Suite add is offline. Use chaosys start for AI-assisted setup.".into());
+    }
+    let path = options
+        .path
+        .as_deref()
+        .ok_or("Choose a safe GET using --path /route.")?;
+    if options.assertion.is_none() {
+        options.assertion = crate::contract::Contract::load(dir).suggest(path);
+    }
+    if options.assertion.is_none() {
+        return Err("No usable example. Supply --assert POINTER JSON.".into());
+    }
+    options.trace = true;
+    draft(dir, Some(edge), path, &options)
 }

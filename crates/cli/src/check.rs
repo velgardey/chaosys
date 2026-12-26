@@ -109,6 +109,36 @@ pub fn finish(
     upstream: Option<&str>,
     regression: Option<crate::regression::Regression>,
 ) -> Result<u8, String> {
+    let incomplete_routes = inventory.incomplete_routes;
+    let mut report = assess(plan, inventory, rows, upstream)?;
+    let coverage = regression
+        .as_ref()
+        .map(|mode| mode.coverage_changes(&report, incomplete_routes))
+        .unwrap_or_default();
+    report.gate.gaps.extend(coverage.iter().cloned());
+    report.verdict = report.gate.verdict();
+    report
+        .persist()
+        .map_err(|e| format!("Could not save readiness report: {e}"))?;
+    if !json {
+        display(&report);
+    }
+    if let Some(regression) = regression {
+        return regression.finish(&report, incomplete_routes, coverage, json);
+    }
+    if json {
+        println!("{}", json!(report));
+    }
+    Ok(report.code())
+}
+
+/// Construct a run without publishing it as the latest standalone check.
+pub(crate) fn assess(
+    plan: Plan,
+    inventory: discovery::Inventory,
+    rows: Vec<chaosys_core::verification::ResultRow>,
+    upstream: Option<&str>,
+) -> Result<Report, String> {
     let plan_hash = plan_hash(&plan, upstream)?;
     let mut gate = Gate::assess(&plan, &rows, &inventory.routes);
     if plan.readiness.require_all_gets && inventory.incomplete_routes {
@@ -164,7 +194,7 @@ pub fn finish(
     if imports.is_empty() {
         warnings.push("No external suites verified".to_owned());
     }
-    let mut report = Report {
+    let report = Report {
         version: 1,
         run_id: id,
         created_unix: SystemTime::now()
@@ -189,25 +219,7 @@ pub fn finish(
         gate,
         imports,
     };
-    let coverage = regression
-        .as_ref()
-        .map(|mode| mode.coverage_changes(&report, inventory.incomplete_routes))
-        .unwrap_or_default();
-    report.gate.gaps.extend(coverage.iter().cloned());
-    report.verdict = report.gate.verdict();
-    report
-        .persist()
-        .map_err(|e| format!("Could not save readiness report: {e}"))?;
-    if !json {
-        display(&report);
-    }
-    if let Some(regression) = regression {
-        return regression.finish(&report, inventory.incomplete_routes, coverage, json);
-    }
-    if json {
-        println!("{}", json!(report));
-    }
-    Ok(report.code())
+    Ok(report)
 }
 
 fn display(report: &Report) {

@@ -59,27 +59,9 @@ pub async fn execute_with(
     if writes && action != "plan" && !(action == "check" && allow_writes) {
         return Err("This plan writes synthetic data. Review chaosys plan, then use chaosys test --allow-writes or chaosys regress --allow-writes. Doctor and exploratory runs never send writes.".into());
     }
-    let port = reqwest::Url::parse(&plan.target)
-        .ok()
-        .and_then(|u| u.port_or_known_default())
-        .ok_or("Invalid target port")?;
-    let selected = plan
-        .compose
-        .as_ref()
-        .map(|b| (b.app.as_str(), b.variable.as_str()));
-    let mut prepared = compose::prepare_selected(dir, port, selected)?;
-    if let Some(binding) = &plan.compose
-        && prepared.upstream != format!("http://{}:{}", binding.dependency, binding.upstream_port)
-    {
-        return Err(
-            "Compose dependency changed. Review the service and port in chaosys.yaml.".into(),
-        );
-    }
-    if let Some(seed) = plan.compose.as_ref().and_then(|b| b.seed) {
-        prepared.apply_seed(seed)?;
-        if !json {
-            ui::step("Fixture seed", &seed.to_string());
-        }
+    let prepared = prepare(dir, &plan)?;
+    if !json && let Some(seed) = plan.compose.as_ref().and_then(|b| b.seed) {
+        ui::step("Fixture seed", &seed.to_string());
     }
     let services: Vec<_> = prepared.document["services"]
         .as_object()
@@ -147,22 +129,7 @@ pub async fn execute_with(
         }
         return Ok(0);
     }
-    let rows: Vec<ResultRow> =
-        serde_json::from_value(output).map_err(|_| "Invalid worker observations")?;
-    if rows.is_empty()
-        || rows.len() > plan.experiments.len()
-        || rows
-            .iter()
-            .zip(&plan.experiments)
-            .any(|(r, e)| r.id != e.id || r.fault != e.fault)
-    {
-        return Err("Unexpected worker observations".into());
-    }
-    if !json {
-        for row in &rows {
-            engine::display(row);
-        }
-    }
+    let rows = observations(&plan, output, json)?;
     if action == "check" {
         return check::finish(
             plan,
@@ -180,6 +147,69 @@ pub async fn execute_with(
     };
     report.save()?;
     Ok(report.render(json, false))
+}
+
+/// Resolve the exact isolated graph before any container is started.
+pub(crate) fn prepare(dir: &Path, plan: &Plan) -> Result<compose::Prepared, String> {
+    let port = reqwest::Url::parse(&plan.target)
+        .ok()
+        .and_then(|u| u.port_or_known_default())
+        .ok_or("Invalid target port")?;
+    let selected = plan
+        .compose
+        .as_ref()
+        .map(|b| (b.app.as_str(), b.variable.as_str()));
+    let mut prepared = compose::prepare_selected(dir, port, selected)?;
+    if let Some(binding) = &plan.compose
+        && prepared.upstream != format!("http://{}:{}", binding.dependency, binding.upstream_port)
+    {
+        return Err(
+            "Compose dependency changed. Review the service and port in the selected plan.".into(),
+        );
+    }
+    if let Some(seed) = plan.compose.as_ref().and_then(|b| b.seed) {
+        prepared.apply_seed(seed)?;
+    }
+    Ok(prepared)
+}
+
+fn observations(
+    plan: &Plan,
+    output: serde_json::Value,
+    json: bool,
+) -> Result<Vec<ResultRow>, String> {
+    let rows: Vec<ResultRow> =
+        serde_json::from_value(output).map_err(|_| "Invalid worker observations")?;
+    if rows.is_empty()
+        || rows.len() > plan.experiments.len()
+        || rows
+            .iter()
+            .zip(&plan.experiments)
+            .any(|(r, e)| r.id != e.id || r.fault != e.fault)
+    {
+        return Err("Unexpected worker observations".into());
+    }
+    if !json {
+        for row in &rows {
+            engine::display(row);
+        }
+    }
+    Ok(rows)
+}
+
+/// Suite members have no write capability, even if a caller bypasses input validation.
+pub(crate) async fn suite_check(
+    prepared: &compose::Prepared,
+    plan: Plan,
+    inventory: discovery::Inventory,
+    json: bool,
+) -> Result<crate::archive::Report, String> {
+    if plan.compose.is_none() || plan.experiments.iter().any(|e| e.write.is_some()) {
+        return Err("Suites accept only isolated Compose GET plans.".into());
+    }
+    let output = docker::execute(prepared, &plan, false, json).await?;
+    let rows = observations(&plan, output, json)?;
+    check::assess(plan, inventory, rows, Some(&prepared.upstream))
 }
 
 /// Run inside the app network namespace. Revalidate inputs at the process boundary.
