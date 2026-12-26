@@ -12,7 +12,8 @@ createServer(async (req, res) => {
   const trace = req.headers['x-chaosys-trace'];
   // Deliberate defect in the default mode. An outage leaves the price missing.
   const fallback = process.env.FALLBACK === 'on' && req.url === '/product';
-  let body = fallback ? { price_cents: 10000 } : {};
+  // Forward JSON unchanged so the client can detect a malformed business response.
+  let body: unknown = fallback ? { price_cents: 10000 } : {};
   try {
     const response = await fetch(upstream, {
       headers: typeof trace === 'string' ? { 'x-chaosys-trace': trace } : {},

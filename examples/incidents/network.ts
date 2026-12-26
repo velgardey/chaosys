@@ -48,13 +48,19 @@ async function probe(target: Target, mode: Mode) {
   });
   relay.listen(0, '127.0.0.1');
   await once(relay, 'listening');
-  const address = relay.address() as net.AddressInfo;
+  const address = relay.address();
+  if (!address || typeof address === 'string') {
+    relay.close();
+    throw Error('Relay did not bind a TCP port');
+  }
   const socket = net.createConnection(address.port, '127.0.0.1');
   try {
     const observed = await new Promise<string>(resolve => {
       socket.setTimeout(1500, () => resolve('timeout'));
       socket.once('connect', () => socket.write(target.request));
-      socket.on('error', error => resolve(error.code === 'ECONNRESET' ? 'reset' : String(error)));
+      socket.on('error', error => {
+        resolve('code' in error && error.code === 'ECONNRESET' ? 'reset' : String(error));
+      });
       socket.once('end', () => resolve('unexpected EOF'));
       let data = Buffer.alloc(0);
       socket.on('data', chunk => {

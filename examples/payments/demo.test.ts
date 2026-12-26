@@ -38,6 +38,13 @@ const payment = (key?: string) => fetch(`${base}/payments`, {
   method: 'POST', headers: key === undefined ? {} : { 'Idempotency-Key': key },
 });
 
+function chargeId(record: unknown): string {
+  assert.ok(record && typeof record === 'object');
+  assert.ok('id' in record && typeof record.id === 'string' && record.id.length > 0);
+  assert.ok('amount_cents' in record && record.amount_cents === 10000);
+  return record.id;
+}
+
 test('payments and provider fixtures', async () => {
   let service: ChildProcess | undefined;
   let upstream: ChildProcess | undefined;
@@ -53,12 +60,15 @@ test('payments and provider fixtures', async () => {
       assert.deepEqual(await first.json(), { status: 'unknown' });
       const second = await payment(mode);
       assert.equal(second.status, 200);
-      const charge = await second.json() as { id: string; amount_cents: number };
-      const records = await (await fetch(`${provider}/charges/${mode}`)).json() as Array<{ id: string; amount_cents: number }>;
+      const id = chargeId(await second.json());
+      const ledger = await fetch(`${provider}/charges/${mode}`);
+      assert.equal(ledger.status, 200);
+      const records = await ledger.json();
+      assert.ok(Array.isArray(records));
       assert.equal(records.length, mode === 'faulty' ? 2 : 1);
-      assert.equal(new Set(records.map(record => record.id)).size, records.length);
-      assert.ok(records.some(record => record.id === charge.id));
-      assert.ok(records.every(record => record.amount_cents === 10000));
+      const ids = new Set(records.map(chargeId));
+      assert.equal(ids.size, records.length);
+      assert.ok(ids.has(id));
       await stop(service);
       service = undefined;
     }

@@ -76,7 +76,7 @@ const server = createServer({ requestTimeout: 8_000, headersTimeout: 2_000 }, as
     let amount: number;
     let attempts: number;
     if (mode === "faulty") {
-      const price = cached ?? (await db.query(
+      const price = cached ?? (await db.query<{ price_cents: number }>(
         "SELECT price_cents FROM inventory WHERE sku = 'book'",
       )).rows[0]?.price_cents;
       amount = Number(price);
@@ -84,7 +84,7 @@ const server = createServer({ requestTimeout: 8_000, headersTimeout: 2_000 }, as
       attempts = await charge(orderId, amount);
     } else {
       // The fixed flow validates stock and price while holding the inventory lock.
-      const { rows } = await db.query(
+      const { rows } = await db.query<{ stock: number; price_cents: number }>(
         "SELECT stock, price_cents FROM inventory WHERE sku = 'book' FOR UPDATE",
       );
       if (!rows[0] || rows[0].stock <= 0) throw new OutOfStock();
@@ -108,7 +108,7 @@ const server = createServer({ requestTimeout: 8_000, headersTimeout: 2_000 }, as
         discardConnection = true;
       }
     }
-    if ((error as pg.DatabaseError).code === "55P03") {
+    if (error instanceof pg.DatabaseError && error.code === "55P03") {
       json(res, 503, { error: "inventory_busy" });
     } else if (error instanceof OutOfStock) {
       json(res, 409, { error: "out_of_stock" });

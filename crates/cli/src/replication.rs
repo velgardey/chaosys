@@ -1,6 +1,7 @@
 //! Exercise replication and primary outages in a disposable Redis pair. No user-selected hosts.
 use crate::{
     docker::{Project, Signals, check, invoke},
+    lab::{ControlReport, Measurements},
     ui,
 };
 use serde::Serialize;
@@ -217,7 +218,7 @@ impl Pair {
 }
 
 #[derive(Serialize)]
-struct Outage {
+pub(crate) struct Outage {
     baseline: Prices,
     last_read: u32,
     restarted: Prices,
@@ -225,7 +226,7 @@ struct Outage {
 }
 
 /// Measure a disposable primary restart. No application connection is used.
-pub(crate) async fn collect_outage(json: bool) -> Result<Value, String> {
+pub(crate) async fn collect_outage(json: bool) -> Result<ControlReport, String> {
     if !json {
         ui::banner("Redis primary outage");
     }
@@ -248,17 +249,21 @@ pub(crate) async fn collect_outage(json: bool) -> Result<Value, String> {
         signals: Signals::new()?,
     };
     let result = pair.outage().await;
-    let report = pair.project.finish(result, json).await?;
-    Ok(json!({
-        "scope":"outage", "verdict":"PASS", "cleaned":true,
-        "link":"disconnected", "replica_write":"READONLY", "prices":report
+    let prices = pair.project.finish(result, json).await?;
+    Ok(ControlReport::verified(Measurements::Outage {
+        link: "disconnected",
+        replica_write: "READONLY",
+        prices,
     }))
 }
 
 pub(crate) async fn outage(json: bool) -> Result<u8, String> {
     let report = collect_outage(json).await?;
     if json {
-        println!("{report}");
+        println!(
+            "{}",
+            serde_json::to_string(&report).map_err(|e| e.to_string())?
+        );
     } else {
         ui::step("Baseline", "Both nodes returned a price of 100 cents");
         ui::step(

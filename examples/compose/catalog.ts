@@ -18,7 +18,10 @@ createServer(async (req, res) => {
     });
     if (upstream.ok) {
       const body = await upstream.json();
-      if (Number.isInteger(body?.price_cents)) price = body.price_cents;
+      if (typeof body === 'object' && body !== null && 'price_cents' in body &&
+          typeof body.price_cents === 'number' && Number.isInteger(body.price_cents)) {
+        price = body.price_cents;
+      }
     } else {
       await upstream.body?.cancel();
     }

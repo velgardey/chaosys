@@ -1,10 +1,11 @@
 //! A suite publishes one new JSON archive. Never publish an individual member
 //! as the latest standalone check, where it could hide a failed sibling.
 use super::{Control, Scope, Suite};
+use crate::lab::ControlReport;
 use crate::{archive::Report, ui};
 use chaosys_core::verification::Verdict;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{fs, path::Path};
 
 impl Suite {
@@ -115,6 +116,13 @@ struct Application {
 }
 
 #[derive(Serialize)]
+struct ControlResult {
+    id: Control,
+    scope: &'static str,
+    report: ControlReport,
+}
+
+#[derive(Serialize)]
 pub(super) struct Summary {
     version: u8,
     scope: Scope,
@@ -126,7 +134,7 @@ pub(super) struct Summary {
     applications: Vec<Application>,
     requested_controls: Vec<Control>,
     control_scope: &'static str,
-    controls: Vec<Value>,
+    controls: Vec<ControlResult>,
     errors: Vec<String>,
 }
 
@@ -183,9 +191,12 @@ impl Summary {
         });
     }
 
-    pub(super) fn control(&mut self, id: Control, measurements: Value) {
-        self.controls
-            .push(json!({"id":id,"scope":"disposable","report":measurements}));
+    pub(super) fn control(&mut self, id: Control, report: ControlReport) {
+        self.controls.push(ControlResult {
+            id,
+            scope: "disposable",
+            report,
+        });
     }
 
     pub(super) fn stop(&mut self, name: &str, error: String) {
@@ -208,7 +219,7 @@ impl Summary {
             || self
                 .controls
                 .iter()
-                .any(|c| c["report"]["cleaned"] != true || c["report"]["verdict"] != "PASS")
+                .any(|c| !c.report.cleaned || c.report.verdict != Verdict::Pass)
         {
             Verdict::Error
         } else {
@@ -270,7 +281,7 @@ impl Summary {
             for c in &self.controls {
                 ui::menu_item(
                     "Disposable control",
-                    &format!("{} · {}", c["id"], c["report"]["verdict"]),
+                    &format!("{} · {}", json!(c.id), json!(c.report.verdict)),
                 );
             }
             for message in &self.errors {

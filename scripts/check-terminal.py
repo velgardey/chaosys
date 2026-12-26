@@ -6,6 +6,9 @@ import signal
 import subprocess
 import tempfile
 
+if not __debug__:
+    raise SystemExit("Terminal verification requires Python assertions. Disable optimization.")
+
 binary = Path("target/debug/chaosys").resolve()
 env = dict(os.environ, TERM="xterm-256color", PATH=f"{binary.parent}:{os.environ['PATH']}")
 for key in ("NO_COLOR", "CI", "CHAOSYS_TOKEN"):

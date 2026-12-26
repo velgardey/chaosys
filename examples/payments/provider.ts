@@ -11,9 +11,8 @@ createServer((req, res) => {
     res.end(JSON.stringify(body));
   };
   if (req.url === '/health') return send(200, { ready: true, service: 'chaosys-provider' });
-  const match = /^\/charges\/([a-z0-9-]{1,64})$/.exec(req.url ?? '');
-  if (!match) return send(404, {});
-  const order = match[1];
+  const order = /^\/charges\/([a-z0-9-]{1,64})$/.exec(req.url ?? '')?.[1];
+  if (!order) return send(404, {});
   const charges = orders.get(order) ?? new Map<string, Charge>();
   if (req.method === 'GET') return send(200, [...charges.values()]);
   const token = req.headers['idempotency-key'];

@@ -1,7 +1,7 @@
 // Executed inside the appropriate service container. Only fixed, synthetic
 // order IDs cross the CLI boundary. Never emit response bodies on errors.
 const [, , action, id] = process.argv;
-if (!['lock', 'recovery', 'stale', 'retry', 'final'].includes(id)) throw Error('Unknown order');
+if (!id || !['lock', 'recovery', 'stale', 'retry', 'final'].includes(id)) throw Error('Unknown order');
 const ledger = action === 'ledger';
 if (!ledger && action !== 'checkout') throw Error('Unknown observation');
 const route = ledger ? 'charges' : 'orders';

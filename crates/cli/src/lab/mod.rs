@@ -14,6 +14,40 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{process::Stdio, time::Duration};
 
+/// A successful control has passed both the fixture assertions and Docker
+/// cleanup. Failed or interrupted controls propagate an error instead.
+#[derive(Serialize)]
+pub(crate) struct ControlReport {
+    pub verdict: chaosys_core::verification::Verdict,
+    pub cleaned: bool,
+    #[serde(flatten)]
+    measurements: Measurements,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "scope", rename_all = "kebab-case")]
+pub(crate) enum Measurements {
+    PostgresTransactions {
+        phases: [&'static str; 3],
+        results: Vec<transactions::Observation>,
+    },
+    Outage {
+        link: &'static str,
+        replica_write: &'static str,
+        prices: crate::replication::Outage,
+    },
+}
+
+impl ControlReport {
+    pub(crate) fn verified(measurements: Measurements) -> Self {
+        Self {
+            verdict: chaosys_core::verification::Verdict::Pass,
+            cleaned: true,
+            measurements,
+        }
+    }
+}
+
 struct Lab {
     project: Project,
     signals: Signals,

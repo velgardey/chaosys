@@ -7,6 +7,7 @@ use std::path::Path;
 
 use crate::faults;
 const DEFAULT_TARGET: &str = "http://127.0.0.1:47112/";
+pub const MAX_DEADLINE_MS: u64 = 2000;
 const MAX_YAML_BYTES: u64 = 256 * 1024;
 const PLAN_NAME: &str = "chaosys.yaml";
 
@@ -159,8 +160,14 @@ pub fn target_with_path(target: &str, path: &str) -> String {
     )
 }
 
+/// A recorded path may come from an escaped primary target or a stricter
+/// experiment override. Always reject authority changes and dot segments.
+pub fn valid_target_path(path: &str) -> bool {
+    path.strip_prefix('/').is_some_and(valid_path_tail)
+}
+
 pub(crate) fn valid_local_path(path: &str) -> bool {
-    !path.contains('%') && path.strip_prefix('/').is_some_and(valid_path_tail)
+    !path.contains('%') && valid_target_path(path)
 }
 
 fn valid_pointer(pointer: &str) -> bool {
@@ -182,7 +189,7 @@ fn read_yaml(file: File) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn valid_id(id: &str) -> bool {
+pub fn valid_id(id: &str) -> bool {
     id.len() <= 48
         && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
         && id
@@ -327,10 +334,10 @@ pub fn validate(plan: &Plan) -> Result<(), String> {
         }
         if experiment
             .max_ms
-            .is_some_and(|ms| !(1..=2000).contains(&ms))
+            .is_some_and(|ms| !(1..=MAX_DEADLINE_MS).contains(&ms))
         {
             return Err(format!(
-                "experiment {number} must use max_ms between 1 and 2000"
+                "experiment {number} must use max_ms between 1 and {MAX_DEADLINE_MS}"
             ));
         }
         if experiment.field.is_some() != experiment.value.is_some()

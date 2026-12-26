@@ -19,9 +19,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[derive(Serialize)]
 struct Candidate {
     path: String,
+    #[serde(skip)]
     pointer: String,
+    #[serde(skip)]
     value: Value,
 }
 
@@ -91,7 +94,8 @@ fn local(edges: &[ComposeBinding], checks: &[Candidate]) -> Vec<Choice> {
 struct Suggestion<'a> {
     app: &'a str,
     variable: &'a str,
-    path: &'a str,
+    #[serde(flatten)]
+    check: &'a Candidate,
     evidence: &'static str,
     plan: Plan,
 }
@@ -109,7 +113,7 @@ fn draft<'a>(
     Ok(Suggestion {
         app: &edge.app,
         variable: &edge.variable,
-        path: &c.path,
+        check: c,
         evidence: c.evidence(edge),
         plan,
     })
@@ -154,21 +158,27 @@ fn candidates(dir: &Path) -> Result<Vec<Candidate>, String> {
         .collect())
 }
 
+#[derive(PartialEq)]
+enum Mode {
+    Offline,
+    Preview,
+    Assisted,
+}
+
 pub(super) async fn run(dir: &Path, args: &[&str], json: bool) -> Result<u8, String> {
-    let (ai, preview, review) = match args {
-        [] => (false, false, false),
-        ["--ai-preview"] => (false, true, false),
-        ["--ai"] => (true, false, false),
-        ["--review"] if !json => (false, false, true),
-        ["--ai", "--review"] | ["--review", "--ai"] if !json => (true, false, true),
+    let (mode, review) = match args {
+        [] => (Mode::Offline, false),
+        ["--ai-preview"] => (Mode::Preview, false),
+        ["--ai"] => (Mode::Assisted, false),
+        ["--review"] if !json => (Mode::Offline, true),
+        ["--ai", "--review"] | ["--review", "--ai"] if !json => (Mode::Assisted, true),
         _ => return Err("Use chaosys suite advise [--ai-preview | --ai] [--review]. Review requires interactive output and cannot accompany preview.".into()),
     };
     let suite = Suite::discover(dir)?;
     let slots = inputs::MAX_PLANS - suite.members.len();
     let edges = &suite.uncovered[..slots.min(suite.uncovered.len())];
     let checks = candidates(dir)?;
-    let mut choices = local(edges, &checks);
-    let mut source = "local";
+    let mut selected = None;
     let mut note = if let Some(reason) = suite.blocker.as_deref() {
         Some(reason)
     } else if suite.uncovered.is_empty() {
@@ -180,12 +190,12 @@ pub(super) async fn run(dir: &Path, args: &[&str], json: bool) -> Result<u8, Str
     } else {
         None
     };
-    if (preview || ai) && !choices.is_empty() {
+    if mode != Mode::Offline && note.is_none() {
         let prepared = Planner::load().and_then(|planner| {
             let request = model::request(&planner, edges, &checks, inventory::scan(dir)?.summary());
             Ok((planner, request))
         });
-        if preview {
+        if mode == Mode::Preview {
             let (planner, request) = prepared?;
             println!(
                 "{}",
@@ -201,20 +211,23 @@ pub(super) async fn run(dir: &Path, args: &[&str], json: bool) -> Result<u8, Str
             Err(error) => Err(error),
         };
         match response {
-            Ok(selected) => {
-                choices = selected;
-                source = "ai";
-            }
+            Ok(choices) => selected = Some(choices),
             Err(_) => note = Some("No validated model response. Using local suggestions."),
         }
     }
+    let (source, choices) = match selected {
+        Some(choices) => ("ai", choices),
+        None => ("local", local(edges, &checks)),
+    };
     let suggestions = choices
         .iter()
         .map(|choice| {
             draft(
                 dir,
-                &edges[choice.dependency],
-                &checks[choice.check],
+                edges
+                    .get(choice.dependency)
+                    .ok_or("Unknown dependency in advice.")?,
+                checks.get(choice.check).ok_or("Unknown check in advice.")?,
                 choice,
             )
         })
@@ -249,21 +262,16 @@ fn present(dir: &Path, rows: &[Suggestion<'_>], review: bool, source: &str) -> R
     for row in rows {
         ui::menu_item(
             row.variable,
-            &format!("{} · GET {} · {}", row.app, row.path, row.evidence),
+            &format!("{} · GET {} · {}", row.app, row.check.path, row.evidence),
         );
-        let experiments = &row.plan.experiments;
-        let first = &experiments[0];
         ui::menu_item(
             "Expect",
-            &format!(
-                "HTTP 200 · {} = {}",
-                first.field.as_deref().unwrap_or_default(),
-                first.value.as_ref().unwrap_or(&Value::Null)
-            ),
+            &format!("HTTP 200 · {} = {}", row.check.pointer, row.check.value),
         );
         ui::menu_item(
             "Faults",
-            &experiments
+            &row.plan
+                .experiments
                 .iter()
                 .map(|e| e.fault.as_str())
                 .collect::<Vec<_>>()

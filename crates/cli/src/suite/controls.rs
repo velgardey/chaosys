@@ -1,8 +1,8 @@
 //! Only disposable fixtures are registered here. Detection never supplies an
 //! address, command, password or container name to the collector.
+use crate::lab::ControlReport;
 use chaosys_core::discovery::Inventory;
 use serde::Serialize;
-use serde_json::Value;
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -38,7 +38,7 @@ impl Control {
         }
     }
 
-    pub(super) async fn run(self, json: bool) -> Result<Value, String> {
+    pub(super) async fn run(self, json: bool) -> Result<ControlReport, String> {
         match self {
             Self::PostgresTransactions => crate::lab::transactions::collect(json).await,
             Self::RedisOutage => crate::replication::collect_outage(json).await,

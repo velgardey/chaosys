@@ -46,9 +46,9 @@ createServer(async (req, res) => {
     res.end(JSON.stringify(body));
   }
   try {
-    const match = /^\/orders\/(receipt-[a-f0-9-]+)$/.exec(req.url ?? '');
-    if (req.method === 'GET' && match) {
-      const row = read.get(match[1]);
+    const receipt = /^\/orders\/(receipt-[a-f0-9-]+)$/.exec(req.url ?? '')?.[1];
+    if (req.method === 'GET' && receipt) {
+      const row = read.get(receipt);
       return row ? reply(200, row) : reply(404);
     }
     if (req.method !== 'POST' || req.url !== '/orders') return reply(404);
@@ -62,7 +62,10 @@ createServer(async (req, res) => {
       if (body.length > 1024) return reply(413);
     }
     try {
-      if (JSON.parse(body)?.sku !== 'book') return reply(422);
+      const order: unknown = JSON.parse(body);
+      if (!order || typeof order !== 'object' || !('sku' in order) || order.sku !== 'book') {
+        return reply(422);
+      }
     } catch {
       return reply(400);
     }
@@ -75,9 +78,12 @@ createServer(async (req, res) => {
     const fallback = price.status === 503;
     if (!price.ok) await price.body?.cancel();
     if (!fallback && price.status !== 200) return reply(502);
-    const cents = fallback ? 1200 : (await price.json()).cents;
-    if (!Number.isSafeInteger(cents) || cents <= 0) return reply(502);
-    reply(201, { ok: true, id: placeOrder(key, cents, fallback) });
+    const quote = fallback ? { cents: 1200 } : await price.json();
+    if (!quote || typeof quote !== 'object' || !('cents' in quote) ||
+        typeof quote.cents !== 'number' || !Number.isSafeInteger(quote.cents) || quote.cents <= 0) {
+      return reply(502);
+    }
+    reply(201, { ok: true, id: placeOrder(key, quote.cents, fallback) });
   } catch {
     reply(500);
   }

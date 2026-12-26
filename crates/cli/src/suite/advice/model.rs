@@ -27,8 +27,17 @@ pub(super) fn request(
         .enumerate()
         .map(|(index, edge)| json!({"index":index,"kind":kind(edge)}))
         .collect::<Vec<_>>();
-    let checks = candidates.iter().enumerate().map(|(index,c)|
-        json!({"index":index,"route_kind":category(&c.path),"field_kind":c.field_kind()})).collect::<Vec<_>>();
+    let checks = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, c)| {
+            json!({
+                "index":index,
+                "route_kind":category(&c.path),
+                "field_kind":c.field_kind()
+            })
+        })
+        .collect::<Vec<_>>();
     let faults = CATALOG.iter().map(|f| f.id).collect::<Vec<_>>();
     let context = json!({"repository":repository,"dependencies":dependencies,"checks":checks,"fault_ids":faults});
     let instruction = concat!(

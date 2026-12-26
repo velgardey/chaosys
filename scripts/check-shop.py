@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 
+from lab_resources import resources
+
 if not __debug__:
     raise SystemExit("Shop verification requires Python assertions. Disable optimization.")
 
@@ -16,13 +18,6 @@ os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
 
 def output(*args):
     return subprocess.check_output(args, text=True)
-
-
-def resources():
-    containers = output("docker", "ps", "-a", "--format", "{{.Names}}")
-    networks = output("docker", "network", "ls", "--format", "{{.Name}}")
-    return {name for name in (containers + networks).splitlines()
-            if name.startswith("chaosys-test-")}
 
 
 def check_controls(rows):

@@ -12,3 +12,5 @@
 /dist/
 __pycache__/
 **/.chaosys/suites/
+
+node_modules/

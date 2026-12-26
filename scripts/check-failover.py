@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 
+from lab_resources import resources
+
 if not __debug__:
     raise SystemExit("Redis outage verification requires Python assertions.")
 
@@ -11,16 +13,6 @@ os.chdir(Path(__file__).resolve().parents[1])
 cli = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug/chaosys"
 os.environ.pop("DOCKER_CONTEXT", None)
 os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
-
-
-def resources():
-    names = set()
-    for command in (["ps", "-a", "--format", "{{.Names}}"],
-                    ["network", "ls", "--format", "{{.Name}}"]):
-        lines = subprocess.check_output(["docker", *command], text=True, timeout=15)
-        names.update(line for line in lines.splitlines() if line.startswith("chaosys-test-"))
-    return names
-
 
 before = resources()
 run = subprocess.run([cli, "demo", "outage", "--json"], stdout=subprocess.PIPE, timeout=240)

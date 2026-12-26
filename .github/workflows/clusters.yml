@@ -45,7 +45,8 @@ jobs:
         run: |
           if test -x "$RUNNER_TEMP/kind"; then
             "$RUNNER_TEMP/kind" delete cluster --name chaosys-ci
-            test -z "$(docker ps -aq --filter label=io.x-k8s.kind.cluster=chaosys-ci)"
+            remaining=$(docker ps -aq --filter label=io.x-k8s.kind.cluster=chaosys-ci)
+            test -z "$remaining"
           fi
       - uses: actions/upload-artifact@v4
         if: always()

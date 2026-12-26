@@ -117,7 +117,7 @@ fn fault_reason(samples: &[Sample], e: &Experiment) -> String {
         {
             return format!("During fault, GET took {ms} ms and exceeded the {limit} ms deadline");
         }
-        if !checks_match(sample, e) {
+        if !sample.checks_match(e) {
             if e.write.is_some() {
                 return "Follow-up GET failed its checks during fault".into();
             }
@@ -130,25 +130,38 @@ fn fault_reason(samples: &[Sample], e: &Experiment) -> String {
     "Incomplete or invalid HTTP response during fault".into()
 }
 
-fn checks_match(s: &Sample, e: &Experiment) -> bool {
-    s.steps.len() == e.checks().len()
-        && s.steps
-            .iter()
-            .zip(e.checks())
-            .enumerate()
-            .all(|(i, (actual, step))| {
-                actual.index == i + 1
-                    && actual.expected_status == step.status
-                    && actual.passed()
-                    && actual.max_ms == e.max_ms
-            })
+impl Sample {
+    /// A saved report carries step statuses instead of a full experiment.
+    /// Apply the same ordering, deadline and assertion checks in both paths.
+    pub fn steps_match(
+        &self,
+        statuses: impl ExactSizeIterator<Item = u16>,
+        max_ms: Option<u64>,
+    ) -> bool {
+        self.steps.len() == statuses.len()
+            && self
+                .steps
+                .iter()
+                .zip(statuses)
+                .enumerate()
+                .all(|(i, (actual, status))| {
+                    actual.index == i + 1
+                        && actual.expected_status == status
+                        && actual.max_ms == max_ms
+                        && actual.passed()
+                })
+    }
+
+    fn checks_match(&self, e: &Experiment) -> bool {
+        self.steps_match(e.checks().iter().map(|step| step.status), e.max_ms)
+    }
 }
 
 pub fn matches(samples: &[Sample], e: &Experiment, expected: u16) -> bool {
     samples.len() == e.requests as usize
         && samples.iter().all(|s| {
             s.error.is_none()
-                && checks_match(s, e)
+                && s.checks_match(e)
                 && s.status == Some(expected)
                 && s.assertion == e.field.as_ref().map(|_| true)
                 && e.max_ms.is_none_or(|limit| s.elapsed_ms <= limit)

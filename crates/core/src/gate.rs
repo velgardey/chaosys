@@ -42,11 +42,11 @@ impl Policy {
         {
             return Err("Unknown required fault".into());
         }
-        if self.required_paths.iter().any(|path| {
-            !path.starts_with('/')
-                || path.contains(['?', '#'])
-                || path.chars().any(char::is_control)
-        }) {
+        if self
+            .required_paths
+            .iter()
+            .any(|path| !crate::plan::valid_target_path(path))
+        {
             return Err("Required paths must be local paths".into());
         }
         let mut pairs = std::collections::HashSet::new();
@@ -103,8 +103,16 @@ impl Gate {
         let mut covered = std::collections::HashSet::new();
         let mut get_checks = std::collections::HashSet::new();
         let mut faults = std::collections::HashSet::new();
+        // Consume each result exactly once. Picking the first match can hide
+        // a conflicting failure or an unconfirmed cleanup for the same ID.
+        let mut pending = std::collections::HashMap::new();
+        for row in rows {
+            if pending.insert((&row.id, &row.fault), row).is_some() {
+                gate.errors.push("Duplicate experiment result".into());
+            }
+        }
         for e in &plan.experiments {
-            let Some(r) = rows.iter().find(|r| r.id == e.id && r.fault == e.fault) else {
+            let Some(r) = pending.remove(&(&e.id, &e.fault)) else {
                 gate.gaps.push(format!("{} was not executed", e.id));
                 continue;
             };
@@ -156,6 +164,10 @@ impl Gate {
                 gate.gaps
                     .push(format!("{} lacks complete correlated observations", e.id));
             }
+        }
+        if !pending.is_empty() {
+            gate.errors
+                .push("Result does not match a planned experiment".into());
         }
         for id in &policy.required_faults {
             if !faults.contains(id.as_str()) {
@@ -397,6 +409,21 @@ mod tests {
     }
 
     #[test]
+    fn a_passing_row_cannot_hide_duplicate_or_unplanned_evidence() {
+        let (plan, pass) = exercise();
+        let (_, mut failed) = exercise();
+        failed.verdict = Verdict::Fail;
+        let mut rows = [pass, failed];
+        for id in ["availability", "unplanned"] {
+            rows[1].id = id.into();
+            assert_eq!(
+                Gate::assess(&plan, &rows, &["/orders".into()]).verdict(),
+                Verdict::Error
+            );
+        }
+    }
+
+    #[test]
     fn an_empty_plan_cannot_pass() {
         let (mut plan, _) = exercise();
         plan.experiments.clear();
@@ -452,9 +479,20 @@ mod tests {
         assert!(policy.validate().is_err());
         policy.required_faults.pop();
 
-        policy.required_paths.push("/orders?debug=true".into());
-        assert!(policy.validate().is_err());
-        policy.required_paths.pop();
+        for path in [
+            "/orders?debug=true",
+            "//host",
+            "/../admin",
+            "/%2e%2e/admin",
+            "/bad%",
+        ] {
+            policy.required_paths.push(path.into());
+            assert!(policy.validate().is_err(), "{path}");
+            policy.required_paths.pop();
+        }
+        // The plan's primary target may include escaped characters.
+        policy.required_paths.push("/orders%20list".into());
+        assert!(policy.validate().is_ok());
 
         policy.evidence.push(evidence);
         assert!(policy.validate().is_err());

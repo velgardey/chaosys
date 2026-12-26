@@ -19,6 +19,9 @@ python3 scripts/check-terminal.py
 ./scripts/check-compose.sh
 python3 scripts/check-compose-interrupt.py
 python3 scripts/check-storefront.py
+npm ci --prefix examples --ignore-scripts --no-audit --no-fund
+npm ci --prefix examples/shop --ignore-scripts --no-audit --no-fund
+npm run --prefix examples typecheck
 node --test examples/payments/demo.test.ts
 ./demo.sh
 ./incidents.sh --json

@@ -16,6 +16,11 @@ jobs:
       - run: cargo +1.91.1 clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +1.91.1 test --workspace --locked
       - run: python3 scripts/check-terminal.py
+      - name: Type-check all TypeScript fixtures
+        run: |
+          npm ci --prefix examples --ignore-scripts --no-audit --no-fund
+          npm ci --prefix examples/shop --ignore-scripts --no-audit --no-fund
+          npm run --prefix examples typecheck
       - run: node --test examples/payments/demo.test.ts
       - run: ./workflow.sh
       - run: ./scripts/check-compose.sh

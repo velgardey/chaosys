@@ -48,7 +48,10 @@ const server = createServer({ requestTimeout: 3_000, headersTimeout: 2_000 }, as
         return;
       }
     }
-    amount = JSON.parse(body)?.amount_cents;
+    const payload: unknown = JSON.parse(body);
+    if (payload && typeof payload === "object" && "amount_cents" in payload) {
+      amount = payload.amount_cents;
+    }
   } catch {
     res.writeHead(400).end();
     return;

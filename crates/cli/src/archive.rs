@@ -3,8 +3,10 @@ use crate::html;
 use chaosys_core::{
     contracts::Summary,
     discovery::Service,
+    faults,
     gate::Gate,
-    verification::{ResultRow, Verdict},
+    plan,
+    verification::{ResultRow, Sample, Verdict},
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, fs, path::Path};
@@ -62,7 +64,21 @@ impl Observation {
     fn complete_pass(&self) -> bool {
         let r = &self.row;
         let count = r.baseline.len();
+        // The plan specifies one healthy status (also used for recovery)
+        // and one during-fault status, even when a phase has several samples.
+        let (Some(healthy), Some(during)) = (
+            r.baseline.first().and_then(|s| s.status),
+            r.during.first().and_then(|s| s.status),
+        ) else {
+            return false;
+        };
         self.correlated
+            && plan::valid_id(&r.id)
+            && plan::valid_target_path(&self.path)
+            && faults::find(&r.fault).is_some()
+            && self
+                .max_ms
+                .is_none_or(|ms| (1..=plan::MAX_DEADLINE_MS).contains(&ms))
             && self.write_method.as_deref().is_none_or(|m| {
                 matches!(m, "POST" | "PUT" | "PATCH" | "DELETE")
                     && self.step_statuses.len() == 1
@@ -73,23 +89,20 @@ impl Observation {
             && (1..=3).contains(&count)
             && count * (1 + self.step_statuses.len()) <= 4
             && r.hits == count as u64
-            && [&r.baseline, &r.during, &r.recovery].iter().all(|phase| {
-                phase.len() == count
-                    && phase.iter().all(|s| {
-                        s.status.is_some()
-                            && self.max_ms.is_none_or(|limit| s.elapsed_ms <= limit)
-                            && s.error.is_none()
-                            && s.assertion == Some(true)
-                            && s.steps.len() == self.step_statuses.len()
-                            && s.steps.iter().zip(&self.step_statuses).enumerate().all(
-                                |(i, (step, expected))| {
-                                    step.index == i + 1
-                                        && step.expected_status == *expected
-                                        && step.max_ms == self.max_ms
-                                        && step.passed()
-                                },
-                            )
-                    })
+            && self.phase_passed(&r.baseline, healthy)
+            && self.phase_passed(&r.during, during)
+            && self.phase_passed(&r.recovery, healthy)
+    }
+
+    fn phase_passed(&self, phase: &[Sample], status: u16) -> bool {
+        (100..=599).contains(&status)
+            && phase.len() == self.row.baseline.len()
+            && phase.iter().all(|s| {
+                s.status == Some(status)
+                    && self.max_ms.is_none_or(|limit| s.elapsed_ms <= limit)
+                    && s.error.is_none()
+                    && s.assertion == Some(true)
+                    && s.steps_match(self.step_statuses.iter().copied(), self.max_ms)
             })
     }
 }

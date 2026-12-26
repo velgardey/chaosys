@@ -311,16 +311,22 @@ readiness:
 
     // Corrupt archives must never be accepted as a passing check.
     let archived = dir.join(".chaosys/runs").join(previous).join("report.json");
-    for field in ["results", "gaps", "imports"] {
+    let mut invalid_deadline = pass["results"][0].clone();
+    invalid_deadline["max_ms"] = json!(2001);
+    for (path, value) in [
+        ("/results/0", invalid_deadline),
+        ("/results", json!([])),
+        ("/gaps", json!(["missing evidence"])),
+        ("/imports/0/failed", json!(1)),
+        ("/results/0/id", json!("")),
+        ("/results/0/fault", json!("unknown")),
+        ("/results/0/path", json!("//host")),
+        ("/results/0/during/0/status", json!(999)),
+        ("/results/0/during/1/status", json!(201)),
+        ("/results/0/recovery/0/status", json!(503)),
+    ] {
         let mut broken = pass.clone();
-        broken[field] = match field {
-            "results" => json!([]),
-            "gaps" => json!(["missing evidence"]),
-            _ => {
-                broken["imports"][0]["failed"] = json!(1);
-                broken["imports"].clone()
-            }
-        };
+        *broken.pointer_mut(path).unwrap() = value;
         fs::write(&archived, serde_json::to_vec(&broken).unwrap()).unwrap();
         assert_eq!(
             run(dir, &format!("report {previous}"), 2).await["verdict"],

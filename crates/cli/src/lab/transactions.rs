@@ -1,14 +1,13 @@
 //! Fixed failure cases for inventory writes in disposable PostgreSQL sessions.
-use super::{Lab, document, isolated, ui};
+use super::{ControlReport, Lab, Measurements, document, isolated, ui};
 use serde::Serialize;
-use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 const STOCK: &str = "SELECT stock FROM inventory WHERE sku = 'book'";
 const WRITE: &str = "UPDATE inventory SET stock = stock - 1 WHERE sku = 'book' RETURNING stock";
 
 #[derive(Serialize)]
-struct Observation {
+pub(crate) struct Observation {
     fault: &'static str,
     signal: String,
     stock: [i32; 3],
@@ -143,17 +142,22 @@ async fn exercise(json: bool) -> Result<Vec<Observation>, String> {
 }
 
 /// Return only verified observations from a cleaned-up, disposable fixture.
-pub(crate) async fn collect(json: bool) -> Result<Value, String> {
+pub(crate) async fn collect(json: bool) -> Result<ControlReport, String> {
     let results = exercise(json).await?;
-    Ok(json!({
-        "verdict": "PASS", "scope": "postgres-transactions", "cleaned": true,
-        "phases": ["baseline", "after-failure", "after-commit"], "results": results
-    }))
+    Ok(ControlReport::verified(
+        Measurements::PostgresTransactions {
+            phases: ["baseline", "after-failure", "after-commit"],
+            results,
+        },
+    ))
 }
 
 pub(crate) async fn demo(json: bool) -> Result<u8, String> {
     if json {
-        println!("{}", collect(json).await?);
+        println!(
+            "{}",
+            serde_json::to_string(&collect(json).await?).map_err(|e| e.to_string())?
+        );
     } else {
         for row in exercise(json).await? {
             let [before, preserved, committed] = row.stock;

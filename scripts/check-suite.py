@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import uuid
 
+from lab_resources import resources
+
 if not __debug__:
     raise SystemExit("Suite verification requires Python assertions. Disable optimization.")
 
@@ -15,16 +17,6 @@ CLI = (Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug/chaosy
 FIXTURE = ROOT / "examples/storefront"
 os.environ.pop("DOCKER_CONTEXT", None)
 os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
-
-
-def resources():
-    names = set()
-    for command in (["ps", "-a", "--format", "{{.Names}}"],
-                    ["network", "ls", "--format", "{{.Name}}"],
-                    ["volume", "ls", "--format", "{{.Name}}"]):
-        output = subprocess.check_output(["docker", *command], text=True, timeout=15)
-        names.update(name for name in output.splitlines() if name.startswith("chaosys-test-"))
-    return names
 
 
 def suite(*args, code=0):
@@ -50,7 +42,12 @@ def verify_edge(application, path, fault, verdict):
     report = application["report"]
     assert report["scope"] == "compose" and report["verdict"] == verdict
     row, = report["results"]
-    assert row["path"] == path and row["fault"] == fault
+    assert row["fault"] == fault
+    verify_row(row, path, verdict)
+
+
+def verify_row(row, path, verdict):
+    assert row["path"] == path
     assert row["verdict"] == verdict and row["correlated"] and row["cleared"]
     assert row["hits"] == 1
     for phase in ("baseline", "during", "recovery"):
@@ -103,12 +100,11 @@ with tempfile.TemporaryDirectory() as tmp:
     apps = verify_run("FAIL", 1)
     stock, = (a for a in apps if a["name"] == "chaosys.d/stock.yaml")
     rows = stock["report"]["results"]
-    assert len(rows) == 12
+    faults = [experiment["fault"] for experiment in proposal["plan"]["experiments"]]
+    assert len(faults) == len(set(faults)) == 12
+    assert [row["fault"] for row in rows] == faults
     for row in rows:
-        assert row["cleared"] and row["correlated"] and row["hits"] == 1
-        assert row["baseline"][0]["assertion"] and row["recovery"][0]["assertion"]
-        assert row["during"][0]["status"] == 200
-        assert row["verdict"] == ("PASS" if row["fault"] == "delay" else "FAIL")
+        verify_row(row, "/stock", "PASS" if row["fault"] == "delay" else "FAIL")
     assert (lab / "chaosys.yaml").read_text() == original
     print("Verified uncovered stock, a stock outage behind HTTP 200, and a tolerated delay.")
 

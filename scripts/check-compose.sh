@@ -1,6 +1,9 @@
 #!/bin/sh
 # Exercise Compose readiness against the trusted two-service fixture.
 set -eu
+# Build and inspect the same local Linux engine used by the CLI.
+unset DOCKER_CONTEXT BUILDX_BUILDER
+export DOCKER_HOST=unix:///var/run/docker.sock
 cd "$(dirname "$0")/.."
 root=$PWD
 bin=${CHAOSYS_BIN:-target/debug/chaosys}
@@ -64,11 +67,12 @@ sed "s/FALLBACK: 'off'/FALLBACK: 'on'/" compose.yaml > "$work/fixed.yaml"
 mv "$work/fixed.yaml" compose.yaml
 "$bin" compose check --json > "$work/fixed.json"
 "$bin" report --json > "$work/report.json"
-before=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["run_id"])' < "$work/faulty.json")
+# Python's isolated mode keeps PYTHONOPTIMIZE from disabling inline assertions.
+before=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["run_id"])' < "$work/faulty.json")
 "$bin" compare "$before" --json > "$work/compare.json"
 verify_isolation
 
-python3 - "$work" <<'PY'
+python3 -I - "$work" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -136,7 +140,7 @@ sed "/FALLBACK:/a\      FORWARD_TRACE: 'off'" "$work/fixed-compose.yaml" > compo
 status=0
 "$bin" compose check --json > "$work/no-trace.json" || status=$?
 test "$status" = 2
-python3 - "$work/no-trace.json" <<'PYTRACE'
+python3 -I - "$work/no-trace.json" <<'PYTRACE'
 import json, sys
 report = json.load(open(sys.argv[1]))
 assert report["verdict"] == "INCONCLUSIVE", report
@@ -153,6 +157,6 @@ mv "$work/missing.yaml" compose.yaml
 status=0
 "$bin" compose doctor --json > "$work/missing.json" || status=$?
 test "$status" = 2
-python3 -c 'import json,sys; assert "listen" in json.load(sys.stdin)["error"]' < "$work/missing.json"
+python3 -I -c 'import json,sys; assert "listen" in json.load(sys.stdin)["error"]' < "$work/missing.json"
 verify_isolation
 echo "Missing traces and unavailable upstream blocked verification. Cleanup verified."

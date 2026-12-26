@@ -7,6 +7,12 @@ import subprocess
 import tempfile
 import time
 
+if not __debug__:
+    raise SystemExit("Interrupt verification requires Python assertions. Disable optimization.")
+
+# Observe the same local engine as the CLI, regardless of the active context.
+os.environ.pop("DOCKER_CONTEXT", None)
+os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
 root = Path(__file__).resolve().parents[1]
 binary = Path(os.environ.get("CHAOSYS_BIN", root / "target/debug/chaosys")).resolve()
 
